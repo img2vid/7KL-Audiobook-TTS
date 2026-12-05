@@ -39,6 +39,11 @@ try {
     if (!(Test-Path (Join-Path $extract "IMS-Toucan-$Commit\README.md"))) { Expand-Archive -LiteralPath $zip -DestinationPath $extract -Force }
     Copy-Item -Recurse (Join-Path $extract "IMS-Toucan-$Commit") (Join-Path $Stage 'upstream')
     Copy-Item (Join-Path $Root 'desktop.py'),(Join-Path $Root 'worker.py'),(Join-Path $Root 'audiobook.py'),(Join-Path $Root 'test_audiobook.py'),(Join-Path $Root 'test_worker.py'),(Join-Path $Root 'README.md'),(Join-Path $Root 'production.py'),(Join-Path $Root 'studio.py'),(Join-Path $Root 'test_production.py'),(Join-Path $Root 'LICENSE'),(Join-Path $Root 'NOTICE.md'),(Join-Path $Root 'THIRD_PARTY.md'),(Join-Path $Root 'UPSTREAM-LICENSE.txt') $Stage
+    $core=Join-Path $Root 'vendor\core-models.zip'
+    if (Test-Path $core) {
+        Write-Host 'Extracting bundled core speech models (no model download)'
+        Expand-Archive -LiteralPath $core -DestinationPath $Stage -Force
+    }
     # uv provides a relocatable managed CPython with pip-compatible wheel installation.
     $uvdir=Join-Path $Cache 'uv';$uv=Join-Path $uvdir 'uv.exe';$uvzip=Join-Path $Cache 'uv-0.8.22.zip'
     if (!(Test-Path $uv)) { Download 'https://github.com/astral-sh/uv/releases/download/0.8.22/uv-x86_64-pc-windows-msvc.zip' $uvzip; Expand-Archive -LiteralPath $uvzip -DestinationPath $uvdir -Force }
@@ -102,7 +107,7 @@ try {
     if ($InstallTo) {
         $target=[IO.Path]::GetFullPath($InstallTo)
         if ($target.TrimEnd('\') -ne (Split-Path $Root -Parent).TrimEnd('\')) { throw 'InstallTo must be the parent of the bootstrap directory.' }
-        foreach ($name in @('runtime','upstream','espeak')) {
+        foreach ($name in @('runtime','upstream','espeak','ModelPack')) {
             $old=Join-Path $target $name
             if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Recurse -Force }
         }

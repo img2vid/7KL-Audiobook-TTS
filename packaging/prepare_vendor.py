@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Stage explicitly allowlisted, redistributable original files with notices."""
-import hashlib, json, pathlib, sys, urllib.request, zipfile, tarfile
+import hashlib, json, pathlib, sys, urllib.request, zipfile, tarfile, os, shutil
 
 COMMIT = "3cc2094d9c7123336eda7e299ac0bc90319ca9ff"
 # Versions satisfy the upstream requirements. No automatic inclusion based on classifiers.
@@ -33,5 +33,24 @@ def main():
             if not notices: raise ValueError(f"No license notice in {project}")
             for n in notices: save(dest/"licenses"/project/pathlib.PurePosixPath(n).name,z.read(n))
         records.append({"file":str(path.relative_to(dest)).replace("\\","/"),"sha256":digest,"source":w["url"],"license":license_id,"project_url":meta["info"].get("project_url")})
+    core=os.environ.get("SEVENKL_CORE_PACK")
+    if core:
+        src=pathlib.Path(core)
+        with zipfile.ZipFile(src) as z:
+            expected={"ToucanTTS.pt","Vocoder.pt","embedding_gan.pt","iso_to_fullname.json","iso_lookup.json","supervised_languages.json","README.md","LICENSE-Apache-2.0.txt","NOTICE.txt","manifest.json"}
+            names={n.removeprefix("ModelPack/") for n in z.namelist() if n.startswith("ModelPack/")}
+            if names!=expected: raise ValueError("Unexpected model archive contents")
+            manifest=json.loads(z.read("ModelPack/manifest.json"))
+            for row in manifest:
+                h=hashlib.sha256()
+                with z.open("ModelPack/"+row["file"]) as stream:
+                    for block in iter(lambda:stream.read(1024*1024),b""):h.update(block)
+                if h.hexdigest()!=row["sha256"]:raise ValueError("Model checksum mismatch")
+            if any(z.getinfo("ModelPack/"+n).file_size>1_500_000_000 for n in names): raise ValueError("Model exceeds size budget")
+        target=dest/"core-models.zip";shutil.copyfile(src,target)
+        h=hashlib.sha256()
+        with target.open("rb") as stream:
+            for block in iter(lambda:stream.read(1024*1024),b""):h.update(block)
+        records.append({"file":target.name,"sha256":h.hexdigest(),"license":"Apache-2.0","source":"https://huggingface.co/Flux9665/ToucanTTS/tree/8c2c37a4e6023508d26f2ca382b1585f7ba10fd9"})
     save(dest/"manifest.json",json.dumps(records,indent=2).encode())
 if __name__=="__main__":main()

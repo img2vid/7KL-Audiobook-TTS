@@ -205,7 +205,13 @@ class Window(QMainWindow, Studio):
     def zero(self):
         f=self.tab('Zero-shot embeddings');d={'model':self.line(f,'Checkpoint (blank: official)',mode='open'),'distance':self.combo(f,'Distance type',['learned','map','tree','asp','combined']),'count':self.num(f,'Nearest languages',50,1,1000)};self.button(f,'Generate language embeddings',lambda:self.start('zero',self.values(d)))
     def tools(self):
-        f=self.tab('Models & tools');self.button(f,'Download upstream model repository and speaker encoder',lambda:self.start('models',{}));self.button(f,'Run dependency and device diagnostics',lambda:self.start('diagnostics',{}));self.button(f,'Open data folder',lambda:QDesktopServices.openUrl(QUrl.fromLocalFile(str(DATA))));self.button(f,'Open upstream source folder',lambda:QDesktopServices.openUrl(QUrl.fromLocalFile(str(UP))))
+        f=self.tab('Models & tools')
+        core_files=('ToucanTTS.pt','Vocoder.pt','embedding_gan.pt')
+        bundled=sum(any((d/n).is_file() for d in (ROOT/'ModelPack',DATA/'ModelPack')) for n in core_files)
+        f.addRow(QLabel(f'Core model files available locally: {bundled}/3. Optional downloads are stored in the data directory.'))
+        self.model_selection=self.combo(f,'Model download',['Speaker encoder (required for standard engine initialization)','Core weights / check availability','Prosody aligner','Transphone phonemizer','Silero voice activity detector','Research assets (may be large)','All optional assets'])
+        self.button(f,'Download / check selected model',lambda:self.start('models',{'selection':self.model_selection.currentText()}))
+        self.button(f,'Download all optional assets',lambda:self.start('models',{'selection':'All optional assets'}));self.button(f,'Run dependency and device diagnostics',lambda:self.start('diagnostics',{}));self.button(f,'Open data folder',lambda:QDesktopServices.openUrl(QUrl.fromLocalFile(str(DATA))));self.button(f,'Open upstream source folder',lambda:QDesktopServices.openUrl(QUrl.fromLocalFile(str(UP))))
         self.button(f,'Open interactive pitch/duration editor',lambda:self.start('script',{'script':'run_advanced_GUI_demo.py'}));self.button(f,'Open upstream simple browser GUI',lambda:self.start('script',{'script':'run_simple_GUI_demo.py'}));self.button(f,'Open project documentation',lambda:QDesktopServices.openUrl(QUrl.fromLocalFile(str(ROOT/'README.md'))));self.button(f,'License and attribution',lambda:QDesktopServices.openUrl(QUrl.fromLocalFile(str(ROOT/'NOTICE.md'))));self.button(f,'Original IMS-Toucan documentation',lambda:QDesktopServices.openUrl(QUrl.fromLocalFile(str(UP/'README.md'))))
         scripts=sorted(str(p.relative_to(UP)).replace('\\','/') for p in UP.rglob('*.py') if p.name.startswith('run_'));self.script=self.combo(f,'Other upstream entry points',scripts);self.args=self.line(f,'Arguments as JSON array','[]')
         def go():

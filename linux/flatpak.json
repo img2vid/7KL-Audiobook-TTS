@@ -65,7 +65,8 @@
         "-DPA_BUILD_TESTS=OFF",
         "-DPA_BUILD_EXAMPLES=OFF",
         "-DPA_USE_JACK=OFF",
-        "-DCMAKE_INSTALL_LIBDIR=lib"
+        "-DCMAKE_INSTALL_LIBDIR=lib",
+        "-DCMAKE_POLICY_VERSION_MINIMUM=3.5"
       ],
       "sources": [
         {

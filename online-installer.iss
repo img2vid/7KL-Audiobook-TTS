@@ -2,7 +2,7 @@
 [Setup]
 AppId=7KL.Audiobook.TTS.{#Compute}
 AppName={#AppName} ({#Compute})
-AppVersion=3.2.0
+AppVersion=3.3.0
 AppPublisher=7KL Audiobook TTS contributors
 DefaultDirName={localappdata}\Programs\7KL-Audiobook-TTS-{#Compute}
 DefaultGroupName=7KL Audiobook TTS ({#Compute})
@@ -31,6 +31,7 @@ Type: filesandordirs; Name: "{app}\bootstrap"
 Type: filesandordirs; Name: "{app}\runtime"
 Type: filesandordirs; Name: "{app}\upstream"
 Type: filesandordirs; Name: "{app}\espeak"
+Type: filesandordirs; Name: "{app}\ModelPack"
 Type: files; Name: "{app}\desktop.py"
 Type: files; Name: "{app}\worker.py"
 Type: files; Name: "{app}\audiobook.py"

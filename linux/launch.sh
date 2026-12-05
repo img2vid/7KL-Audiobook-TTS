@@ -71,6 +71,10 @@ if [[ ! -f "$venv/.ready" ]]; then
   (cd "$app"; QT_QPA_PLATFORM=offscreen "$venv/bin/python" -c 'from PyQt5.QtWidgets import QApplication;from desktop import Window; a=QApplication([]);w=Window();assert len(w.langs)>7000')
   touch "$venv/.ready"
 fi
+if [[ -f "$source_dir/vendor/core-models.zip" && ! -f "$app/ModelPack/manifest.json" ]]; then
+  echo 'Extracting bundled speech models (no model download)'
+  "$venv/bin/python" -m zipfile -e "$source_dir/vendor/core-models.zip" "$app"
+fi
 if command -v ffmpeg >/dev/null 2>&1; then export IMAGEIO_FFMPEG_EXE="$(command -v ffmpeg)"; fi
 flock -u 9
 exec 9>&-

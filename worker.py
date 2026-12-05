@@ -36,9 +36,10 @@ def setup():
     original_download = huggingface_hub.hf_hub_download
     allowed = {'ToucanTTS.pt','Vocoder.pt','embedding_gan.pt','iso_to_fullname.json','iso_lookup.json','supervised_languages.json'}
     def bundled_download(repo_id, filename, *args, **kwargs):
-        local=DATA/'ModelPack'/filename
-        if repo_id=='Flux9665/ToucanTTS' and filename in allowed and local.is_file() and not kwargs.get('force_download') and not kwargs.get('revision'):
-            return str(local)
+        if repo_id=='Flux9665/ToucanTTS' and filename in allowed and not kwargs.get('force_download') and not kwargs.get('revision'):
+            for folder in (ROOT/'ModelPack', DATA/'ModelPack'):
+                local=folder/filename
+                if local.is_file(): return str(local)
         return original_download(repo_id,filename,*args,**kwargs)
     huggingface_hub.hf_hub_download=bundled_download
     sys.path.insert(0,str(UP)); os.chdir(UP)
@@ -109,7 +110,7 @@ def run(j):
                 return np.asarray(wav)
             render(folder,synth,int(j.get('session_limit',0)),j.get('pause_file'));return
     torch=setup()
-    if kind not in ('training','script') and device.startswith('cuda') and not torch.cuda.is_available(): raise RuntimeError('CUDA unavailable; use CPU or a CUDA build with a supported GPU.')
+    if kind not in ('training','script','models') and device.startswith('cuda') and not torch.cuda.is_available(): raise RuntimeError('CUDA unavailable; use CPU or a CUDA build with a supported GPU.')
     if j.get('threads'): torch.set_num_threads(int(j['threads']))
     if kind=='diagnostics':
         import importlib.metadata as md
@@ -119,10 +120,32 @@ def run(j):
         from phonemizer.backend import EspeakBackend
         print('eSpeak available:',EspeakBackend.is_available()); return
     if kind=='models':
-        from huggingface_hub import snapshot_download
-        print(snapshot_download(repo_id='Flux9665/ToucanTTS', cache_dir=str(DATA/'Models')))
-        from speechbrain.pretrained import EncoderClassifier
-        EncoderClassifier.from_hparams(source='speechbrain/spkrec-ecapa-voxceleb',run_opts={'device':'cpu'},savedir=str(DATA/'Models'/'Embedding'/'speechbrain_speaker_embedding_ecapa'))
+        from huggingface_hub import hf_hub_download, snapshot_download
+        choice=j.get('selection','All optional assets')
+        def announce(name): print('Preparing '+name,flush=True)
+        if choice=='Core weights / check availability':
+            for name in ('ToucanTTS.pt','Vocoder.pt','embedding_gan.pt','iso_to_fullname.json','iso_lookup.json','supervised_languages.json'):
+                print(name,hf_hub_download(repo_id='Flux9665/ToucanTTS',filename=name,cache_dir=str(DATA/'Models')),flush=True)
+        if choice in ('Speaker encoder (required for standard engine initialization)','All optional assets'):
+            announce('SpeechBrain speaker encoder')
+            from speechbrain.pretrained import EncoderClassifier
+            EncoderClassifier.from_hparams(source='speechbrain/spkrec-ecapa-voxceleb',run_opts={'device':'cpu'},savedir=str(DATA/'Models'/'Embedding'/'speechbrain_speaker_embedding_ecapa'))
+        if choice in ('Prosody aligner','All optional assets'):
+            announce('prosody aligner')
+            print(hf_hub_download(repo_id='Flux9665/ToucanTTS',filename='Aligner.pt',cache_dir=str(DATA/'Models')),flush=True)
+        if choice in ('Transphone phonemizer','All optional assets'):
+            announce('Transphone phonemizer')
+            from transphone.g2p import read_g2p
+            read_g2p(device='cpu')
+        if choice in ('Silero voice activity detector','All optional assets'):
+            announce('Silero VAD')
+            if j.get('offline'): raise RuntimeError('Disable offline mode for Silero download')
+            torch.hub.load('snakers4/silero-vad',model='silero_vad',force_reload=False,onnx=False,trust_repo=True)
+        if choice in ('Research assets (may be large)','All optional assets'):
+            announce('remaining Toucan research assets (may be large)')
+            skip=[name for name in ('ToucanTTS.pt','Vocoder.pt','embedding_gan.pt','iso_to_fullname.json','iso_lookup.json','supervised_languages.json') if any((d/name).is_file() for d in (ROOT/'ModelPack',DATA/'ModelPack'))]
+            print(snapshot_download(repo_id='Flux9665/ToucanTTS',cache_dir=str(DATA/'Models'),ignore_patterns=skip),flush=True)
+        print('Selected model preparation complete.',flush=True)
         return
     if kind=='synth':
         import numpy as np, soundfile as sf
