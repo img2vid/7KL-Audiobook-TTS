@@ -2,7 +2,7 @@
 [Setup]
 AppId=7KL.Audiobook.TTS.{#Compute}
 AppName={#AppName} ({#Compute})
-AppVersion=3.3.1
+AppVersion=3.4.0
 AppPublisher=7KL Audiobook TTS contributors
 DefaultDirName={localappdata}\Programs\7KL-Audiobook-TTS-{#Compute}
 DefaultGroupName=7KL Audiobook TTS ({#Compute})
@@ -55,6 +55,9 @@ Type: files; Name: "{app}\dependencies.json"
 Type: files; Name: "{app}\7kl.ico"
 Type: files; Name: "{app}\7kl.svg"
 Type: files; Name: "{app}\compute.txt"
+Type: filesandordirs; Name: "{app}\ThirdPartyLicenses"
+Type: files; Name: "{app}\manifest.json"
+Type: files; Name: "{app}\not-bundled.json"
 [Code]
 procedure CurStepChanged(CurStep: TSetupStep);
 var

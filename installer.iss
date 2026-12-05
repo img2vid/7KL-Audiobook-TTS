@@ -1,7 +1,7 @@
 [Setup]
 AppId=7KL.Audiobook.TTS.{#Compute}
 AppName=7KL Audiobook TTS ({#Compute})
-AppVersion=3.3.1
+AppVersion=3.4.0
 AppPublisher=7KL Audiobook TTS contributors
 DefaultDirName={localappdata}\Programs\7KL-Audiobook-TTS-{#Compute}
 DefaultGroupName=7KL Audiobook TTS ({#Compute})

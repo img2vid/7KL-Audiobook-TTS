@@ -31,7 +31,11 @@ mkdir -p "$app"
 cp -f "$source_dir"/*.py "$source_dir/7kl.svg" "$source_dir"/LICENSE "$source_dir"/NOTICE.md "$source_dir"/THIRD_PARTY.md "$source_dir"/UPSTREAM-LICENSE.txt "$app/"
 if [[ ! -x "$base/tools/uv" ]]; then
   t="$(mktemp -d)"
-  curl --fail --location --retry 3 -o "$t/uv.tar.gz" https://github.com/astral-sh/uv/releases/download/0.8.22/uv-x86_64-unknown-linux-gnu.tar.gz
+  if [[ -f "$source_dir/vendor/runtime/uv-x86_64-unknown-linux-gnu.tar.gz" ]]; then
+    cp "$source_dir/vendor/runtime/uv-x86_64-unknown-linux-gnu.tar.gz" "$t/uv.tar.gz"
+  else
+    curl --fail --location --retry 3 -o "$t/uv.tar.gz" https://github.com/astral-sh/uv/releases/download/0.8.22/uv-x86_64-unknown-linux-gnu.tar.gz
+  fi
   tar -xzf "$t/uv.tar.gz" -C "$t"
   install -m 755 "$t/uv-x86_64-unknown-linux-gnu/uv" "$base/tools/uv"
   rm -rf "$t"
@@ -55,15 +59,27 @@ printf "%s\n" "$compute" > "$app/compute.txt"
 venv="$base/venv-$compute-$revision"
 if [[ ! -f "$venv/.ready" ]]; then
   echo "Preparing 7KL $compute Python environment (internet required)."
-  uv python install 3.10 --no-bin
-  uv venv --python 3.10 --managed-python "$venv"
-  uv pip install --python "$venv/bin/python" torch==2.4.0 torchaudio==2.4.0 --index-url "$index"
+  wheel_args=()
+  if [[ -d "$source_dir/vendor/wheels" ]]; then wheel_args=(--find-links "$source_dir/vendor/wheels"); fi
+  if [[ -f "$source_dir/vendor/runtime/python.tar.gz" ]]; then
+    pyroot="$base/python-bundled-$revision"
+    if [[ ! -x "$pyroot/python/bin/python3.10" ]]; then
+      mkdir -p "$pyroot"
+      tar -xzf "$source_dir/vendor/runtime/python.tar.gz" -C "$pyroot"
+    fi
+    uv venv --python "$pyroot/python/bin/python3.10" "$venv"
+  else
+    uv python install 3.10 --no-bin
+    uv venv --python 3.10 --managed-python "$venv"
+  fi
+  uv pip install --python "$venv/bin/python" torch==2.4.0 torchaudio==2.4.0 --index-url "$index" "${wheel_args[@]}"
   grep -Ev '^(torch|torchaudio|huggingface-hub)[~=<>!]' "$app/upstream/requirements.txt" > "$app/requirements-linux.txt"
   printf '%s\n' 'huggingface-hub==0.30.2' 'pyarrow==14.0.2' 'fsspec==2024.12.0' 'setuptools<81' 'pypdf==5.9.0' 'imageio-ffmpeg==0.6.0' >> "$app/requirements-linux.txt"
-  if compgen -G "$source_dir/vendor/wheels/*.whl" >/dev/null; then
-    uv pip install --python "$venv/bin/python" --no-deps --no-index "$source_dir"/vendor/wheels/*.whl
+  uv pip install --python "$venv/bin/python" -r "$app/requirements-linux.txt" "${wheel_args[@]}"
+  if [[ -d "$source_dir/vendor/licenses" ]]; then
+    cp -a "$source_dir/vendor/licenses" "$app/ThirdPartyLicenses"
+    cp "$source_dir/vendor/manifest.json" "$source_dir/vendor/not-bundled.json" "$app/"
   fi
-  uv pip install --python "$venv/bin/python" -r "$app/requirements-linux.txt"
   uv pip check --python "$venv/bin/python"
   (
     cd "$app/upstream"

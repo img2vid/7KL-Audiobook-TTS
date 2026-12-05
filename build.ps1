@@ -48,6 +48,7 @@ try {
     Set-Content -Encoding ASCII (Join-Path $Stage 'compute.txt') $Compute
     # uv provides a relocatable managed CPython with pip-compatible wheel installation.
     $uvdir=Join-Path $Cache 'uv';$uv=Join-Path $uvdir 'uv.exe';$uvzip=Join-Path $Cache 'uv-0.8.22.zip'
+    if (!(Test-Path $uvzip) -and (Test-Path (Join-Path $Root 'vendor\runtime\uv-x86_64-pc-windows-msvc.zip'))) { Copy-Item (Join-Path $Root 'vendor\runtime\uv-x86_64-pc-windows-msvc.zip') $uvzip }
     if (!(Test-Path $uv)) { Download 'https://github.com/astral-sh/uv/releases/download/0.8.22/uv-x86_64-pc-windows-msvc.zip' $uvzip; Expand-Archive -LiteralPath $uvzip -DestinationPath $uvdir -Force }
     if (!(Test-Path $uv)) {$uv=(Get-ChildItem $uvdir -Recurse -Filter uv.exe | Select-Object -First 1).FullName}
     $env:UV_PYTHON_INSTALL_DIR=Join-Path $Cache 'managed-python'
@@ -56,26 +57,39 @@ try {
     # Keep Python executable registration private; never overwrite ~/.local/bin.
     $env:UV_PYTHON_BIN_DIR=Join-Path $Cache 'python-bin'
     $env:UV_PYTHON_INSTALL_BIN='0'
-    Run $uv @('python','install','3.10','--no-bin')
-    $foundOutput=(& $uv python find --managed-python 3.10 | Select-Object -Last 1)
-    if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($foundOutput)) { throw 'Could not locate managed CPython 3.10' }
-    $found=$foundOutput.Trim()
-    if (!(Test-Path -LiteralPath $found -PathType Leaf)) { throw "Managed CPython executable not found: $found" }
-    $runtime=Join-Path $Stage 'runtime'; Copy-Item -Recurse (Split-Path $found -Parent) $runtime
+    $runtime=Join-Path $Stage 'runtime'
+    $pythonArchive=Join-Path $Root 'vendor\runtime\python.tar.gz'
+    if (Test-Path $pythonArchive) {
+        Write-Host 'Using bundled private Python runtime'
+        Run 'tar.exe' @('-xzf',$pythonArchive,'-C',$Stage)
+        Move-Item -LiteralPath (Join-Path $Stage 'python') -Destination $runtime
+    } else {
+        Run $uv @('python','install','3.10','--no-bin')
+        $foundOutput=(& $uv python find --managed-python 3.10 | Select-Object -Last 1)
+        if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($foundOutput)) { throw 'Could not locate managed CPython 3.10' }
+        $found=$foundOutput.Trim()
+        if (!(Test-Path -LiteralPath $found -PathType Leaf)) { throw "Managed CPython executable not found: $found" }
+        Copy-Item -Recurse (Split-Path $found -Parent) $runtime
+    }
     $py=Join-Path $runtime 'python.exe'
     if (!(Test-Path $py)) { throw 'Managed Python layout unexpected' }
     # The stage runtime is a disposable private COPY, not the uv-managed original.
     # Explicit opt-in applies only to the two install commands targeting $py.
     $index=if($Compute -eq 'CUDA'){'https://download.pytorch.org/whl/cu121'}else{'https://download.pytorch.org/whl/cpu'}
-    Run $uv @('pip','install','--break-system-packages','--python',$py,'torch==2.4.0','torchaudio==2.4.0','--index-url',$index)
+    $links=Join-Path $Root 'vendor\wheels'
+    $wheelArgs=@()
+    if (Test-Path $links) { $wheelArgs=@('--find-links',$links) }
+    Run $uv (@('pip','install','--break-system-packages','--python',$py,'torch==2.4.0','torchaudio==2.4.0','--index-url',$index) + $wheelArgs)
     # Upstream pins conflict: Gradio 5.23.2 needs a newer HF Hub; older datasets needs PyArrow's legacy extension API.
     $req=Join-Path $Stage 'requirements-windows.txt'
     $lines=Get-Content (Join-Path $Stage 'upstream\requirements.txt') | Where-Object {$_ -notmatch '^(torch|torchaudio|huggingface-hub)[~=<>!]'}
     $lines += @('huggingface-hub==0.30.2','pyarrow==14.0.2','fsspec==2024.12.0','setuptools<81','pypdf==5.9.0','imageio-ffmpeg==0.6.0')
     Set-Content -Encoding ASCII $req $lines
-    $wheels=@(Get-ChildItem (Join-Path $Root 'vendor\wheels') -Filter '*.whl' -File -ErrorAction SilentlyContinue | ForEach-Object {$_.FullName})
-    if ($wheels.Count -gt 0) { Run $uv (@('pip','install','--break-system-packages','--python',$py,'--no-deps','--no-index') + $wheels) }
-    Run $uv @('pip','install','--break-system-packages','--python',$py,'-r',$req)
+    Run $uv (@('pip','install','--break-system-packages','--python',$py,'-r',$req) + $wheelArgs)
+    if (Test-Path (Join-Path $Root 'vendor\licenses')) {
+        Copy-Item -Recurse (Join-Path $Root 'vendor\licenses') (Join-Path $Stage 'ThirdPartyLicenses')
+        Copy-Item (Join-Path $Root 'vendor\manifest.json'),(Join-Path $Root 'vendor\not-bundled.json') $Stage
+    }
     Run $uv @('pip','check','--python',$py)
     # Official 1.52.0 x64 asset uses a generic filename. SHA256 from Microsoft winget manifest.
     $msi=Join-Path $Cache 'espeak-ng-1.52.0-x64.msi'

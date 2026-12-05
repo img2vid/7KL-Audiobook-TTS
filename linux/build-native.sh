@@ -7,7 +7,7 @@ dist="$repo/dist-linux"
 mkdir -p "$dist"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-version=3.3.1
+version=3.4.0
 id=io.github.img2vid.SevenKLAudiobookTTS
 stage="$work/root"
 app="$stage/usr/share/7kl-audiobook-tts"
