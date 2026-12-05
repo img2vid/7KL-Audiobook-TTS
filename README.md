@@ -94,6 +94,8 @@ Your audiobook projects and model caches are kept by default. Back up your work 
 
 7KL Audiobook TTS is an independent open-source application powered by [IMS-Toucan](https://github.com/DigitalPhonetics/IMS-Toucan). It is not an official University of Stuttgart release. The wrapper is **GPL-3.0-only**; the original Toucan engine and primary model pack remain **Apache-2.0**. Original copyrights, license notices and third-party terms are preserved. Use books and reference recordings you have the right to use.
 
+<p>Made with &#10084;&#65039; by Aishik Dutta</p>
+
 - [License](LICENSE) · [Attribution](NOTICE.md) · [Third-party licensing](THIRD_PARTY.md)
 - [Developer and build instructions](docs/BUILDING.md) · [Release packages](https://github.com/img2vid/7KL-Audiobook-TTS/releases) · [Report a problem](https://github.com/img2vid/7KL-Audiobook-TTS/issues)
 
