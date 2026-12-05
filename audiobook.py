@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Disk-backed, restartable audiobook rendering. No torch dependency in project tools."""
-import contextlib, html.parser, json, os, posixpath, re, shutil, sqlite3, subprocess, wave, zipfile, hashlib
+import contextlib, html.parser, json, os, posixpath, re, shutil, sqlite3, subprocess, tempfile, wave, zipfile, hashlib
 from pathlib import Path
 from urllib.parse import unquote
 import xml.etree.ElementTree as ET
@@ -9,26 +9,42 @@ SCHEMA=1
 RATE=24000
 
 @contextlib.contextmanager
-def project_lock(folder):
+def project_lock(folder, *, filename='.lock', busy_message='This audiobook project is open in another worker'):
     folder=Path(folder); folder.mkdir(parents=True,exist_ok=True)
-    with (folder/'.lock').open('a+b') as f:
+    with (folder/filename).open('a+b') as f:
         f.seek(0,2)
         if not f.tell(): f.write(b'0'); f.flush()
         f.seek(0)
         if os.name=='nt':
             import msvcrt
             try: msvcrt.locking(f.fileno(),msvcrt.LK_NBLCK,1)
-            except OSError: raise RuntimeError('This audiobook project is open in another worker')
+            except OSError: raise RuntimeError(busy_message)
         else:
             import fcntl
             try: fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
-            except OSError: raise RuntimeError('This audiobook project is open in another worker')
+            except OSError: raise RuntimeError(busy_message)
         yield # file close releases lock even after process termination
 
 def connect(folder):
-    c=sqlite3.connect(str(Path(folder)/'book.sqlite3'),timeout=10)
+    db = (Path(folder) / 'book.sqlite3').resolve()
+    if not db.is_file():
+        raise FileNotFoundError('No audiobook project in this folder: ' + str(db.parent))
+    c=sqlite3.connect(db.as_uri() + '?mode=rw', uri=True, timeout=10)
     c.row_factory=sqlite3.Row
     return c
+
+@contextlib.contextmanager
+def atomic_output(destination):
+    """Publish a completed file once its writer has closed it, including on Windows."""
+    destination = Path(destination)
+    fd, name = tempfile.mkstemp(dir=destination.parent, prefix='.' + destination.name + '-', suffix='.tmp')
+    os.close(fd)
+    temporary = Path(name)
+    try:
+        yield temporary
+        os.replace(temporary, destination)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 def split_text(text,limit):
     from narration_quality import split_preserving
@@ -64,21 +80,39 @@ def sections(source,encoding='utf-8-sig'):
                 else:cut+=1
                 n+=1;yield f'{p.stem} — block {n}',pending[:cut];pending=pending[cut:]
     elif ext in ('.srt','.vtt'):
+        cue_time = r'(?:\d+:)?\d{2}:\d{2}[,.]\d{3}'
+        timing = re.compile(rf'^{cue_time}\s+-->\s+{cue_time}(?:\s|$)')
         with p.open(encoding=encoding) as f:
-            batch=[];n=0
+            batch=[];n=0;in_cue=False;metadata=False
             for line in f:
                 t=line.strip()
-                if not t or t.isdigit() or '-->' in t or t.startswith('WEBVTT'):continue
-                batch.append(re.sub(r'<[^>]*>','',t))
+                if not t:
+                    in_cue=False;metadata=False
+                elif not in_cue and ext=='.vtt' and re.match(r'^(?:WEBVTT|NOTE|STYLE|REGION)(?:\s|$)',t):
+                    metadata=True
+                elif not metadata and timing.match(t):
+                    in_cue=True
+                elif in_cue:
+                    # A number can be spoken dialogue. Identifiers occur before the timing line.
+                    batch.append(html.unescape(re.sub(r'</?[A-Za-z][^>]*>|<\d[\d:.]*>', '', t)))
                 if len(batch)>=200:n+=1;yield f'Subtitles {n}', '\n'.join(batch);batch=[]
             if batch:yield f'Subtitles {n+1}', '\n'.join(batch)
     elif ext=='.fb2':
         with p.open('rb') as f:
             batch=[];n=0
-            for _,e in ET.iterparse(f,events=('end',)):
-                if e.tag.split('}')[-1]=='p':
-                    batch.append(''.join(e.itertext()));e.clear()
+            in_body=False
+            for event,e in ET.iterparse(f,events=('start','end')):
+                tag=e.tag.rsplit('}',1)[-1]
+                if event=='start':
+                    if tag=='body':in_body=True
+                    continue
+                if in_body and tag in ('p','v','subtitle','text-author','td','th'):
+                    text=''.join(e.itertext()).strip()
+                    if text:batch.append(text)
+                    e.clear()
                     if len(batch)>=100:n+=1;yield f'Paragraph group {n}', '\n'.join(batch);batch=[]
+                if tag=='body':in_body=False
+                if not in_body or tag in ('section','poem','stanza'):e.clear()
             if batch:yield f'Paragraph group {n+1}', '\n'.join(batch)
     elif ext=='.pdf':
         from pypdf import PdfReader
@@ -106,14 +140,18 @@ def sections(source,encoding='utf-8-sig'):
                 if ref.get('linear')=='no':continue
                 item=manifest[ref.attrib['idref']];href=unquote(item['href'].split('#')[0]);name=posixpath.normpath(posixpath.join(posixpath.dirname(opf),href))
                 if item.get('media-type') not in ('application/xhtml+xml','text/html'):continue
-                parser=HTMLText();parser.feed(z.read(name).decode('utf-8-sig'));yield f'Spine {i}: {Path(href).stem}',parser.text()
+                data=z.read(name)
+                encoding='utf-16' if data.startswith((b'\xff\xfe',b'\xfe\xff')) else 'utf-8-sig'
+                parser=HTMLText();parser.feed(data.decode(encoding));parser.close()
+                yield f'Spine {i}: {Path(href).stem}',parser.text()
     elif ext in ('.html','.htm'):
-        parser=HTMLText();parser.feed(p.read_text(encoding=encoding));yield p.stem,parser.text()
-    else:raise ValueError('Supported source files: TXT, MD, PDF (text), DOCX, EPUB, HTML.')
+        parser=HTMLText();parser.feed(p.read_text(encoding=encoding));parser.close();yield p.stem,parser.text()
+    else:raise ValueError('Supported source files: TXT, MD, PDF (text), DOCX, EPUB, HTML, FB2, SRT and VTT.')
 
 def create_project(folder,source,config):
     folder=Path(folder);source=Path(source).resolve()
     if not source.is_file():raise FileNotFoundError(source)
+    folder.mkdir(parents=True,exist_ok=True)
     db=folder/'book.sqlite3'
     if db.exists():raise ValueError('Project already exists. Use Resume, or select a new folder.')
     tmp=folder/'book.importing.sqlite3';tmp.unlink(missing_ok=True)
@@ -144,12 +182,19 @@ def create_project(folder,source,config):
     print(f'Imported {i} segments in {part} parts',flush=True)
 
 def config_for(c):return json.loads(c.execute("SELECT value FROM meta WHERE key='config'").fetchone()[0])
+
+def stored_export_path(folder, name):
+    if (not isinstance(name,str) or not name or name in ('.','..') or
+            any(ch in '/\\:' or ord(ch)<32 for ch in name)):
+        return None
+    return Path(folder)/'audio'/name
+
 def status(folder):
     db=Path(folder)/'book.sqlite3'
     if not db.is_file():return None
     with contextlib.closing(connect(folder)) as c:
         total,done,parts,frames=c.execute('SELECT count(*),count(frames),max(part),coalesce(sum(frames),0) FROM chunks').fetchone()
-        names=[r[0] for r in c.execute('SELECT filename FROM exports ORDER BY part')]
+        names=[r[0] for r in c.execute('SELECT filename FROM exports ORDER BY part') if stored_export_path(folder,r[0])]
         return dict(total=total,done=done,parts=parts,exports=len(names),files=names,seconds=frames/RATE,config=config_for(c))
 
 def segment_path(folder,i):return Path(folder)/'segments'/f'{i:08d}.wav'
@@ -185,26 +230,27 @@ def fixed_pcm_windows(blocks,size=12000):
             yield bytes(pending[:size]);del pending[:size]
     if pending:yield bytes(pending)
 
-def compare_pcm(source,decoded):
-    """Detect newly introduced silent windows. Intentional source pauses are allowed."""
+def compare_pcm(source,decoded,*,lossless=False):
+    """Return decoded frame count and longest run of mismatched 250 ms windows."""
     import numpy as np,itertools
+    def rms(data):
+        if not data:return 0.
+        x=np.frombuffer(data[:len(data)//2*2],dtype='<i2').astype(np.float32)/32768
+        return float(np.sqrt(np.mean(x*x))) if x.size else 0.
     missing=0;longest=0;n=0
     for expected,actual in itertools.zip_longest(fixed_pcm_windows(source),fixed_pcm_windows(decoded),fillvalue=b''):
         n+=len(actual)
-        def rms(data):
-            if not data:return 0.
-            x=np.frombuffer(data[:len(data)//2*2],dtype='<i2').astype(np.float32)/32768
-            return float(np.sqrt(np.mean(x*x))) if x.size else 0.
-        if rms(expected)>.012 and rms(actual)<.004:missing+=1;longest=max(longest,missing)
+        mismatch=(expected!=actual) if lossless else (rms(expected)>.012 and rms(actual)<.004)
+        if mismatch:missing+=1;longest=max(longest,missing)
         else:missing=0
     return n//2,longest
 
 def export_valid(path,expected_frames,reference=None):
     """Validate duration and optionally compare decoded PCM with original narration.
-    A run of three missing 250ms windows is rejected. This is a silence test,
-    not a word-recognition or codec-quality test.
+    WAV and FLAC must match the original PCM exactly. For lossy exports, detect
+    missing speech in 250 ms windows and allow for encoder padding.
     """
-    if not path.is_file() or path.stat().st_size<=0:return False
+    if expected_frames<=0 or not path.is_file() or path.stat().st_size<=0:return False
     if path.suffix.lower()=='.wav':
         if wav_frames(path)!=expected_frames:return False
         if reference is None:return True
@@ -215,8 +261,8 @@ def export_valid(path,expected_frames,reference=None):
                         data=w.readframes(65536)
                         if not data:break
                         yield data
-                n,missing=compare_pcm(reference(),blocks())
-                return n==expected_frames and missing<3
+                n,missing=compare_pcm(reference(),blocks(),lossless=True)
+                return n==expected_frames and missing==0
         except (OSError,ValueError,wave.Error,EOFError):return False
     import imageio_ffmpeg
     try:
@@ -228,10 +274,13 @@ def export_valid(path,expected_frames,reference=None):
                     yield data
             try:
                 if reference is None:n=sum(len(x) for x in decoded())//2;missing=0
-                else:n,missing=compare_pcm(reference(),decoded())
+                else:n,missing=compare_pcm(reference(),decoded(),lossless=path.suffix.lower()=='.flac')
             except BaseException:
                 process.kill();process.wait();raise
-            return process.wait()==0 and missing<3 and abs(n-expected_frames)<=max(2400,int(expected_frames*.001))
+            if process.wait()!=0 or n==0:return False
+            if path.suffix.lower()=='.flac':return n==expected_frames and missing==0
+            windows=(expected_frames+5999)//6000
+            return missing<min(3,windows) and abs(n-expected_frames)<=max(2400,int(expected_frames*.001))
     except (OSError,ValueError):return False
 
 def pcm_blocks(c,folder,part,gap):
@@ -241,9 +290,7 @@ def pcm_blocks(c,folder,part,gap):
         path=segment_path(folder,row['id'])
         if not row['frames'] or wav_frames(path)!=row['frames']:raise RuntimeError('Part contains missing/truncated segment; resume synthesis first')
         if cfg.get('engine') in ('piper','espeak'):
-            from narration_quality import file_issue,quality_options
-            issue=file_issue(path,row['text'],quality_options(cfg)[0],check_artifacts=bool(cfg.get('verification_passes')))
-            if not issue and cfg.get('verification_passes') and not quality_proven(c,row['id'],path,row['text'],cfg):issue='Duplicate verification missing or stale'
+            issue = saved_audio_issue(c, row, path, cfg, bool(cfg.get('verification_passes')))
             if issue:raise RuntimeError(f"Segment {row['id']} failed silence scan: {issue}. Resume to repair automatically.")
         if index and gap:yield gap
         with wave.open(str(path),'rb') as src:
@@ -298,7 +345,6 @@ def export_part(c,folder,part,cfg):
                 encode_pcm(blocks,[*codec,*([] if fmt=='flac' else ['-b:a',f"{cfg['bitrate']}k"]),'-metadata',f"title={cfg['title']} — {part_title(c,part)}",'-metadata',f"artist={cfg['author']}",'-metadata',f"album={cfg.get('album') or cfg['title']}",'-metadata',f"composer={cfg.get('narrator','')}",'-metadata',f"comment={cfg.get('description','')}",'-metadata',f"genre={cfg.get('genre','Audiobook')}",'-metadata',f"date={cfg.get('year','')}",encoded])
             if not export_valid(encoded,expected,reference):raise OSError('Encoded audio failed duration/decode/silence validation')
             os.replace(encoded,dest)
-            if old and old['filename']!=name:(out/old['filename']).unlink(missing_ok=True)
             c.execute('INSERT OR REPLACE INTO exports VALUES(?,?,?)',(part,name,expected));c.commit();playlist(c,folder)
             print('Exported:',dest,flush=True)
             return
@@ -312,14 +358,25 @@ def playlist(c,folder):
     with tmp.open('w',encoding='utf-8',newline='\n') as f:
         f.write('#EXTM3U\n')
         for row in c.execute('SELECT * FROM exports ORDER BY part'):
+            if not stored_export_path(folder,row['filename']):continue
             f.write(f"#EXTINF:{row['frames']//RATE},{Path(row['filename']).stem}\n{row['filename']}\n")
     os.replace(tmp,dest)
 
+def refresh_playlist(c,folder):
+    if not (Path(folder)/'audio').is_dir():return
+    if c.execute('SELECT 1 FROM exports LIMIT 1').fetchone():
+        playlist(c,folder)
+    else:
+        (Path(folder)/'audio'/'playlist.m3u8').unlink(missing_ok=True)
+
 def _invalidate_part(c,folder,part):
     row=c.execute('SELECT filename FROM exports WHERE part=?',(part,)).fetchone()
-    if row:(Path(folder)/'audio'/row[0]).unlink(missing_ok=True)
-    c.execute('DELETE FROM exports WHERE part=?',(part,))
-    for name in ('Audiobook.m4b','playlist.m3u8'):(Path(folder)/'audio'/name).unlink(missing_ok=True)
+    if row:
+        path=stored_export_path(folder,row[0])
+        if path:path.unlink(missing_ok=True)
+        c.execute('DELETE FROM exports WHERE part=?',(part,))
+        refresh_playlist(c,folder)
+    (Path(folder)/'audio'/'Audiobook.m4b').unlink(missing_ok=True)
 
 def ensure_quality_proof(c):
     c.execute('CREATE TABLE IF NOT EXISTS quality_proof (id INTEGER PRIMARY KEY, signature TEXT NOT NULL, sha256 TEXT NOT NULL)')
@@ -331,6 +388,10 @@ def quality_signature(cfg,text):
     if cfg.get('engine')=='espeak' or cfg.get('espeak_backup'):
         from espeak_enhance import REVISION,options
         settings['espeak_enhancement']=(REVISION,options(cfg))
+    if cfg.get('engine')=='espeak' and '-' in (cfg.get('lang') or ''):
+        from wide_languages import same_language
+        if same_language(cfg['lang'], cfg.get('target')):
+            settings['regional_voice']=cfg['lang']
     settings.update(revision=QUALITY_REVISION,quality=quality_options(cfg),passes=verification_passes(cfg),text=text)
     return hashlib.sha256(json.dumps(settings,sort_keys=True,ensure_ascii=False).encode('utf-8')).hexdigest()
 
@@ -346,6 +407,13 @@ def quality_proven(c,i,path,text,cfg):
     if not row or row[0]!=quality_signature(cfg,text):return False
     try:return row[1]==file_digest(path)
     except OSError:return False
+
+def saved_audio_issue(c, row, path, cfg, require_proof):
+    from narration_quality import file_issue, quality_options
+    issue = file_issue(path, row['text'], quality_options(cfg)[0], check_artifacts=require_proof)
+    if not issue and require_proof and not quality_proven(c, row['id'], path, row['text'], cfg):
+        return 'Duplicate verification missing or stale'
+    return issue
 
 def render(folder,synthesize,stop_after=0,pause_file=None,min_free=0,verify_audio=False,consensus_verified=False):
     """Validate every existing and new WAV, regenerate only failed segments.
@@ -377,8 +445,8 @@ def render(folder,synthesize,stop_after=0,pause_file=None,min_free=0,verify_audi
             issue=None
             if not n:issue='Missing or invalid WAV'
             elif row['frames'] is not None and n!=row['frames']:issue='Frame count mismatch'
-            elif verify_audio:issue=file_issue(path,row['text'],limit,check_artifacts=consensus_verified)
-            if not issue and consensus_verified and not quality_proven(c,i,path,row['text'],cfg):issue='No matching duplicate-verification record; re-rendering'
+            elif verify_audio or consensus_verified:
+                issue=saved_audio_issue(c,row,path,cfg,consensus_verified)
             if issue:
                 if paused():return False
                 if path.exists() or row['frames'] is not None:
@@ -413,19 +481,26 @@ def render(folder,synthesize,stop_after=0,pause_file=None,min_free=0,verify_audi
             return True
         for part, in c.execute('SELECT DISTINCT part FROM chunks ORDER BY part').fetchall():
             for row in c.execute('SELECT id,text,frames FROM chunks WHERE part=? ORDER BY id',(part,)).fetchall():
-                if not repair(row,part):return
+                if pause_file and Path(pause_file).exists():
+                    print('Paused at segment boundary. Resume to continue.',flush=True)
+                    return False
+                if not repair(row,part):return False
                 done+=1
                 print(f'BOOK_PROGRESS {done}/{total}',flush=True)
             if verify_audio:
                 print(f'Final silence scan for part {part}',flush=True)
                 for row in c.execute('SELECT id,text,frames FROM chunks WHERE part=? ORDER BY id',(part,)).fetchall():
-                    if not repair(row,part):return
+                    if pause_file and Path(pause_file).exists():
+                        print('Paused before export. Resume to continue.',flush=True)
+                        return False
+                    if not repair(row,part):return False
             if min_free:
                 needed=expected_part(c,part,cfg)*2+min_free
                 if shutil.disk_usage(folder).free<needed:
-                    print('Paused: not enough space to export this part. Resume after freeing disk space.',flush=True);return
+                    print('Paused: not enough space to export this part. Resume after freeing disk space.',flush=True);return False
             export_part(c,folder,part,cfg)
         print('Audiobook complete:',folder/'audio',flush=True)
+        return True
 
 def merge_book(folder):
     """Encode original ordered PCM once, avoiding per-part codec padding and missing audio."""

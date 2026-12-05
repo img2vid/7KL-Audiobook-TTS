@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Production tools for 7KL Audiobook TTS; works without the speech model."""
-import contextlib, csv, json, os, re, sqlite3, zipfile, hashlib, shutil, datetime, unicodedata
+import contextlib, csv, json, re, sqlite3, tempfile, zipfile, hashlib, shutil, unicodedata
 from pathlib import Path
 import audiobook as a
 
@@ -48,8 +48,11 @@ def invalidate_exports(c,folder,parts=None):
     records=c.execute('SELECT * FROM exports').fetchall()
     for r in records:
         if parts is None or r['part'] in parts:
-            (out/r['filename']).unlink(missing_ok=True);c.execute('DELETE FROM exports WHERE part=?',(r['part'],))
-    for name in ('Audiobook.m4b','playlist.m3u8'):(out/name).unlink(missing_ok=True)
+            path=a.stored_export_path(folder,r['filename'])
+            if path:path.unlink(missing_ok=True)
+            c.execute('DELETE FROM exports WHERE part=?',(r['part'],))
+    a.refresh_playlist(c,folder)
+    (out/'Audiobook.m4b').unlink(missing_ok=True)
 
 def edit(folder,i,text):
     text=text.strip()
@@ -84,13 +87,17 @@ def update_export(folder,settings):
     if settings.get('format','mp3') not in FORMATS:raise ValueError('Invalid audio format')
     if not 32<=int(settings.get('bitrate',64))<=320 or not 0<=float(settings.get('gap',0))<=10:raise ValueError('Invalid export settings')
     with a.project_lock(folder),contextlib.closing(a.connect(folder)) as c:
-        cfg=a.config_for(c);cfg.update(settings);invalidate_exports(c,folder);c.execute("UPDATE meta SET value=? WHERE key='config'",(json.dumps(cfg,ensure_ascii=False),));c.commit()
+        cfg=a.config_for(c)
+        if all(cfg.get(key)==value for key,value in settings.items()):return
+        cfg.update(settings);invalidate_exports(c,folder);c.execute("UPDATE meta SET value=? WHERE key='config'",(json.dumps(cfg,ensure_ascii=False),));c.commit()
 
 def rename_part(folder,part,title):
     with a.project_lock(folder),contextlib.closing(a.connect(folder)) as c:
         ensure(c)
         if not c.execute('SELECT 1 FROM chunks WHERE part=?',(part,)).fetchone():raise ValueError('Unknown part')
-        c.execute('INSERT OR REPLACE INTO part_titles VALUES(?,?)',(part,title.strip() or f'Part {part}'));invalidate_exports(c,folder,{part});c.commit()
+        title=title.strip() or f'Part {part}'
+        if title==part_title(c,part):return
+        c.execute('INSERT OR REPLACE INTO part_titles VALUES(?,?)',(part,title));invalidate_exports(c,folder,{part});c.commit()
 
 def part_title(c,part):
     if c.execute("SELECT 1 FROM sqlite_master WHERE name='part_titles'").fetchone():
@@ -98,19 +105,52 @@ def part_title(c,part):
         if r:return r[0]
     return f'Part {part}'
 
+def project_output(folder, output, cfg):
+    destination = Path(output).resolve()
+    if destination.is_relative_to(Path(folder).resolve()):
+        raise ValueError('Save the output outside the project folder')
+    if cfg.get('source') and destination == Path(cfg['source']).resolve():
+        raise ValueError('Choose a different output file to keep the original book')
+    return a.atomic_output(destination)
+
+def recorded_audio_issue(c, folder, row, cfg):
+    path = a.segment_path(folder, row['id'])
+    if row['frames'] is None:
+        return 'Unrecorded WAV; resume reconciles' if path.exists() else None
+    if not row['frames'] or a.wav_frames(path) != row['frames']:
+        return 'Missing or invalid segment WAV'
+    return a.saved_audio_issue(c, row, path, cfg, bool(cfg.get('verification_passes')))
+
+def recorded_export_valid(c, folder, row, cfg, compare=True):
+    path=a.stored_export_path(folder,row['filename'])
+    if path is None:return False
+    reference = None
+    if compare:
+        part = row['part']
+        try:
+            expected=a.expected_part(c,part,cfg)
+        except RuntimeError:
+            return False
+        if expected != row['frames']:
+            return False
+        gap = b'\0\0' * int(float(cfg['gap']) * a.RATE)
+        def reference():
+            return a.pcm_blocks(c, folder, part, gap)
+    return a.export_valid(path, row['frames'], reference)
+
 def inspect(folder,output):
     """Read-only audit, including missing files, malformed WAVs and likely text extraction problems."""
     issues=0
-    if Path(output).resolve().is_relative_to(Path(folder).resolve()):raise ValueError('Save audit outside the project folder')
-    with contextlib.closing(a.connect(folder)) as c,Path(output).open('w',newline='',encoding='utf-8-sig') as f:
+    with contextlib.closing(a.connect(folder)) as c,contextlib.ExitStack() as stack:
+        cfg=a.config_for(c)
+        tmp=stack.enter_context(project_output(folder,output,cfg))
+        f=stack.enter_context(tmp.open('w',newline='',encoding='utf-8-sig'))
         w=csv.writer(f);w.writerow(['id','part','section','issue','text'])
+        incomplete=set()
         for r in c.execute('SELECT * FROM chunks ORDER BY id'):
-            p=a.segment_path(folder,r['id']);flags=[];text=r['text']
-            if r['frames'] is not None and a.wav_frames(p)!=r['frames']:flags.append('Missing or invalid segment WAV')
-            if r['frames'] is None and p.exists():flags.append('Unrecorded WAV; resume reconciles')
-            if r['frames'] is not None and a.wav_frames(p)==r['frames']:
-                issue=audio_issue(p,text)
-                if issue:flags.append(issue)
+            issue=recorded_audio_issue(c,folder,r,cfg);flags=[];text=r['text']
+            if issue:flags.append(issue)
+            if issue or r['frames'] is None:incomplete.add(r['part'])
             if '\ufffd' in text:flags.append('Replacement character')
             if re.search(r'https?://|www\.',text):flags.append('URL in narration')
             if any(unicodedata.category(x)=='Cc' and x not in '\t\n\r' for x in text):flags.append('Control character')
@@ -118,7 +158,7 @@ def inspect(folder,output):
             if not any(x.isalnum() for x in text):flags.append('No letters/digits')
             for flag in flags:w.writerow([r['id'],r['part'],r['section'],flag,text]);issues+=1
         for r in c.execute('SELECT * FROM exports'):
-            if not a.export_valid(Path(folder)/'audio'/r['filename'],r['frames']):w.writerow(['',r['part'],'','Missing, corrupt or truncated export','']);issues+=1
+            if not recorded_export_valid(c,folder,r,cfg,r['part'] not in incomplete):w.writerow(['',r['part'],'','Missing, corrupt or truncated export','']);issues+=1
     print(f'Audit: {issues} findings -> {output}',flush=True)
     return issues
 
@@ -136,10 +176,11 @@ def timestamp(frames, sep=','):
 
 def transcript(folder,output,fmt):
     if fmt not in ('txt','csv','srt','vtt'):raise ValueError('Unknown transcript format')
-    if Path(output).resolve().is_relative_to(Path(folder).resolve()):raise ValueError('Save transcript outside the project folder')
-    with contextlib.closing(a.connect(folder)) as c, Path(output).open('w',encoding='utf-8-sig' if fmt=='csv' else 'utf-8',newline='') as f:
+    with contextlib.closing(a.connect(folder)) as c,contextlib.ExitStack() as stack:
         cfg=a.config_for(c);gap=int(float(cfg['gap'])*a.RATE);cursor=0;last=None
         if fmt in ('srt','vtt') and c.execute('SELECT count(*) FROM chunks WHERE frames IS NULL').fetchone()[0]:raise ValueError('Finish rendering before exporting timed subtitles')
+        tmp=stack.enter_context(project_output(folder,output,cfg))
+        f=stack.enter_context(tmp.open('w',encoding='utf-8-sig' if fmt=='csv' else 'utf-8',newline=''))
         if fmt=='csv': w=csv.writer(f);w.writerow(['id','part','section','text','frames'])
         if fmt=='vtt':f.write('WEBVTT\n\n')
         for r in c.execute('SELECT * FROM chunks ORDER BY id'):
@@ -153,18 +194,19 @@ def transcript(folder,output,fmt):
 
 def backup(folder,output,include_audio=True):
     folder=Path(folder).resolve();output=Path(output).resolve()
-    if output.is_relative_to(folder):raise ValueError('Save backup outside project folder')
-    tmp=output.with_name(output.name+'.partial')
-    try:
+    with contextlib.closing(a.connect(folder)) as c, project_output(folder,output,a.config_for(c)) as tmp:
         with zipfile.ZipFile(tmp,'w',compression=zipfile.ZIP_STORED,allowZip64=True) as z:
-            z.write(folder/'book.sqlite3','book.sqlite3')
+            # Include committed WAL pages even for projects opened by other SQLite tooling.
+            with tempfile.TemporaryDirectory(dir=tmp.parent) as staging:
+                snapshot=Path(staging)/'book.sqlite3'
+                with contextlib.closing(sqlite3.connect(snapshot)) as dest:
+                    c.backup(dest)
+                z.write(snapshot,'book.sqlite3')
             if include_audio:
                 for sub in ('segments','audio'):
                     for p in sorted((folder/sub).glob('*')):
                         if p.is_file() and not p.name.startswith('.') and not p.is_symlink():z.write(p,p.relative_to(folder))
             z.writestr('BACKUP.txt','Restore by extracting into a new project folder. Custom models and voice references are not included.\n')
-        os.replace(tmp,output)
-    finally:tmp.unlink(missing_ok=True)
 
 def summary(folder):
     s=a.status(folder)
@@ -176,13 +218,17 @@ def summary(folder):
     size=sum(p.stat().st_size for p in Path(folder).rglob('*') if p.is_file())
     return dict(segments=count,characters=chars,reviewed=reviewed,disk_bytes=size,free_bytes=shutil.disk_usage(folder).free,**s)
 
-def change_voice(folder,settings):
+def change_voice(folder,settings,validate=None):
     """Explicit migration; never mix previous neural audio with new voice."""
     allowed={'engine','piper_voice','model','lang','speaker','duration','chunk','gap','target','language_mode','g2p_hint','lexicon','lexicon_sha256','espeak_backup','silence_limit','quality_retries','verification_passes','espeak_style','espeak_strength','espeak_variant'}
     if settings.get('engine') not in ('piper','espeak'):raise ValueError('Invalid engine')
     with a.project_lock(folder),contextlib.closing(a.connect(folder)) as c:
         ensure(c);cfg=a.config_for(c)
         cfg.update({k:v for k,v in settings.items() if k in allowed})
+        if validate is not None:
+            from narration_quality import has_speech
+            sample=next((r[0] for r in c.execute('SELECT text FROM chunks ORDER BY id') if has_speech(r[0])),None)
+            validate(cfg,sample)
         for row in c.execute('SELECT id FROM chunks'):
             a.segment_path(folder,row[0]).unlink(missing_ok=True)
         c.execute('UPDATE chunks SET frames=NULL');c.execute('DELETE FROM review')
@@ -190,24 +236,19 @@ def change_voice(folder,settings):
         invalidate_exports(c,folder)
         c.execute("UPDATE meta SET value=? WHERE key='config'",(json.dumps(cfg,ensure_ascii=False),));c.commit()
 
-def audio_issue(path,text):
-    from narration_quality import file_issue
-    return file_issue(path,text)
-
 def repair_audio(folder):
     """Caller holds project lock. Mark suspect WAVs pending and invalidate corrupt exports."""
     flagged=0
     with contextlib.closing(a.connect(folder)) as c:
-        ensure(c)
+        ensure(c);cfg=a.config_for(c)
         for row in c.execute('SELECT id,part,text,frames FROM chunks ORDER BY id'):
             if row['frames'] is None:continue
-            path=a.segment_path(folder,row['id'])
-            issue='Missing/truncated WAV' if a.wav_frames(path)!=row['frames'] else audio_issue(path,row['text'])
+            issue=recorded_audio_issue(c,folder,row,cfg)
             if issue:
                 print('Marked for regeneration:',row['id'],issue,flush=True)
                 invalidate(c,folder,[row['id']]);flagged+=1
         for row in c.execute('SELECT * FROM exports').fetchall():
-            if not a.export_valid(Path(folder)/'audio'/row['filename'],row['frames']):
+            if not recorded_export_valid(c,folder,row,cfg):
                 invalidate_exports(c,folder,{row['part']})
         c.commit()
     print(f'Repair complete: {flagged} suspect segment(s) marked pending. Resume to regenerate.',flush=True)

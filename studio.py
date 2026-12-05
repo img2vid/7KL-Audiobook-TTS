@@ -10,6 +10,7 @@ import audiobook as a
 
 class Studio:
     def build_studio(self):
+        self.loaded_segment=None
         f=self.tab('Library');self.library=QListWidget();f.addRow('Recent project folders',self.library)
         self.button(f,'Open selected project',self.library_open);self.button(f,'Remember current project',self.library_add);self.button(f,'Remove selected from library (does not delete files)',self.library_remove)
         self.button(f,'Choose existing project',self.library_choose);self.button(f,'New book setup',lambda:self.tabs.setCurrentIndex(self.tab_ids['Audiobook studio']))
@@ -37,11 +38,20 @@ class Studio:
         if self.process:raise RuntimeError('Finish or pause the active job before editing this project.')
     def library_load(self):
         self.library.clear()
-        if self.library_file.exists():self.library.addItems(json.loads(self.library_file.read_text(encoding='utf-8')))
+        self.library_error=''
+        try:
+            paths=json.loads(self.library_file.read_text(encoding='utf-8'))
+            if not isinstance(paths,list) or not all(isinstance(p,str) for p in paths):
+                raise ValueError('Expected a list of project folders')
+            self.library.addItems(paths)
+        except FileNotFoundError:pass
+        except (OSError,ValueError) as exc:
+            self.library_error=f'Could not load recent projects: {exc}. Use Choose existing project to reopen a book.'
     def library_store(self):
-        self.library_file.write_text(json.dumps([self.library.item(i).text() for i in range(self.library.count())],ensure_ascii=False),encoding='utf-8')
-    def library_add(self):
-        path=str(self.book_folder())
+        with a.atomic_output(self.library_file) as tmp:
+            tmp.write_text(json.dumps([self.library.item(i).text() for i in range(self.library.count())],ensure_ascii=False),encoding='utf-8')
+    def library_add(self,folder=None):
+        path=str(folder or self.book_folder())
         if not (Path(path)/'book.sqlite3').is_file():raise ValueError('Import a book first')
         if not self.library.findItems(path,Qt.MatchExactly):self.library.addItem(path);self.library_store()
     def library_remove(self):
@@ -56,6 +66,9 @@ class Studio:
     def select_project(self,path):
         if not (Path(path)/'book.sqlite3').exists():raise ValueError('No audiobook database in this folder')
         self.book['folder'].setText(path);self.book_status();self.tabs.setCurrentIndex(self.tab_ids['Audiobook studio'])
+        self.loaded_segment=None
+        self.segment_table.setRowCount(0);self.ed_text.clear();self.ed_note.clear();self.page_info.clear()
+        self.pub_load()
     def editor_load(self,offset):
         total,rows=p.rows(self.book_folder(),self.search.text(),self.filter.currentText(),offset)
         if offset>=total and offset: return
@@ -68,14 +81,21 @@ class Studio:
         if row>=0 and self.segment_table.item(row,0):self.ed_id.setValue(int(self.segment_table.item(row,0).text()));self.editor_by_id()
     def editor_by_id(self):
         self.no_job();import contextlib
-        with contextlib.closing(a.connect(self.book_folder())) as c:r=c.execute('SELECT text FROM chunks WHERE id=?',(self.ed_id.value(),)).fetchone()
+        folder=self.book_folder();segment=self.ed_id.value()
+        with contextlib.closing(a.connect(folder)) as c:r=c.execute('SELECT text FROM chunks WHERE id=?',(segment,)).fetchone()
         if not r:raise ValueError('Unknown segment ID')
-        self.ed_text.setPlainText(r[0]);state,note=p.review(self.book_folder(),self.ed_id.value());self.ed_state.setCurrentText(state);self.ed_note.setPlainText(note)
-    def editor_save(self):
+        state,note=p.review(folder,segment)
+        self.ed_text.setPlainText(r[0]);self.ed_state.setCurrentText(state);self.ed_note.setPlainText(note)
+        self.loaded_segment=(folder,segment)
+    def require_loaded_segment(self):
         self.no_job()
+        if self.loaded_segment!=(self.book_folder(),self.ed_id.value()):
+            raise ValueError('Load the selected segment before saving its text or review.')
+    def editor_save(self):
+        self.require_loaded_segment()
         if QMessageBox.question(self,'Edit segment','Discard affected rendered audio and save this text?')==QMessageBox.Yes:p.edit(self.book_folder(),self.ed_id.value(),self.ed_text.toPlainText());self.editor_load(self.offset);self.book_status()
     def editor_review(self):
-        self.no_job();p.review(self.book_folder(),self.ed_id.value(),self.ed_state.currentText(),self.ed_note.toPlainText())
+        self.require_loaded_segment();p.review(self.book_folder(),self.ed_id.value(),self.ed_state.currentText(),self.ed_note.toPlainText())
     def editor_reset(self):
         self.no_job()
         if QMessageBox.question(self,'Regenerate segment','Discard this segment and its affected export?')==QMessageBox.Yes:p.reset(self.book_folder(),self.ed_id.value());self.editor_load(self.offset);self.book_status()
@@ -90,8 +110,9 @@ class Studio:
     def pub_load(self):
         s=a.status(self.book_folder())
         if not s:raise ValueError('Select a project')
+        defaults={'genre':'Audiobook','format':'mp3','bitrate':64,'gap':.25}
         for k,w in self.pub.items():
-            val=s['config'].get(k,'Audiobook' if k=='genre' else '')
+            val=s['config'].get(k,defaults.get(k,''))
             if isinstance(w,QComboBox):w.setCurrentText(str(val))
             elif isinstance(w,QLineEdit):w.setText(str(val))
             else:w.setValue(val)
