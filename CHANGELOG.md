@@ -2,7 +2,7 @@
 
 ## 4.3.0
 - Independent duplicate synthesis (2–4 takes), bounded acoustic alignment, agreement voting and targeted phrase retries.
-- Additional waveform checks for gross clipping, DC offset and sustained narrow-band buzzing; controlled boundary fades.
+- Additional waveform checks for gross clipping, DC offset and sustained narrow-band buzzing; controlled boundary fades and isolated impulse repair. Higher verification modes also compare an independently split reference.
 - Per-segment verification records, text/settings binding and SHA-256 tamper checks; automatic verification of old projects on resume.
 
 ## 4.2.2

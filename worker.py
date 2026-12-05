@@ -46,6 +46,7 @@ def safe_audio(samples,rate):
     peak=float(np.max(np.abs(a)))
     if peak<1e-6:raise ValueError('Speech engine returned silence')
     if peak>.97:a=a*(.97/peak)
+    a=nq.clean_signal(a)
     if rate!=24000:
         # Resample short segments, retaining the project's original 24 kHz format.
         a=np.interp(np.arange(round(len(a)*24000/rate))*rate/24000,np.arange(len(a)),a).astype(np.float32)

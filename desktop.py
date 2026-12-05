@@ -99,7 +99,7 @@ class Window(QMainWindow, Studio):
         s['silence_limit']=self.num(f,'Unexpected silence limit (seconds)',1.,.6,2.,.1)
         s['quality_retries']=self.num(f,'Automatic retries per phrase',5,1,20)
         s['verification_passes']=self.num(f,'Independent speech takes per phrase',2,2,4)
-        s['verification_passes'].setToolTip('2 = duplicate verification; 3 or 4 = more independent takes. Extra CPU time; only accepted audio is saved.')
+        s['verification_passes'].setToolTip('2 = duplicate verification; 3 or 4 = stricter matching plus an independently split reference. Extra CPU time; only accepted audio is saved.')
         note=QLabel('Always-on duplicate comparison aligns speech patterns and rejects suspicious disagreements, silence, or buzzing. Older unverified segments are regenerated on Resume. Only one accepted take is saved. Intentional pauses remain.');note.setWordWrap(True);f.addRow(note)
         s['espeak_backup']=self.check(f,'Use matching eSpeak if Piper cannot render a phrase',False)
         self.out=self.line(f,'Output WAV',str(DATA/'speech.wav'),mode='save')

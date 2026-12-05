@@ -78,7 +78,7 @@ def sound_stats(samples,rate=24000):
 
 DEFAULT_GAP=1.0
 DEFAULT_RETRIES=5
-QUALITY_REVISION=3
+QUALITY_REVISION=4
 
 def verification_passes(cfg):
     return max(2,min(4,int(cfg.get('verification_passes',2))))
@@ -136,8 +136,7 @@ def artifact_check(samples,rate=24000):
         power=np.abs(np.fft.rfft(frames*np.hanning(step),axis=1))**2
         total=power.sum(axis=1)+1e-12
         bins=power.argmax(axis=1)
-        concentrated=power.max(axis=1)/total>.90
-        # Hann-window tones spread to neighboring bins, so also check 3 bins.
+            # Hann-window tones spread to neighboring bins, so also check 3 bins.
         center=np.arange(len(bins))
         concentration=(power[center,np.maximum(0,bins-1)]+power[center,bins]+power[center,np.minimum(power.shape[1]-1,bins+1)])/total
         run=0;previous=-100
@@ -165,7 +164,7 @@ def acoustic_features(samples,rate=24000):
     active=rms>=max(.004,float(rms.max())*.012)
     return bands.astype(np.float32),active
 
-def compare_takes(a,b,rate=24000):
+def compare_takes(a,b,rate=24000,strict=False):
     """Time-warped acoustic comparison. Report suspicious unmatched intervals.
     Allows natural timing/pitch changes; it cannot establish word identity.
     """
@@ -210,7 +209,7 @@ def compare_takes(a,b,rate=24000):
             if run>bad:bad=run;worst=run_start
         else:run=0
     # Conservative thresholds avoid flagging normal stochastic Piper prosody.
-    agreed=mean<.32 and bad<12 and stretch<16
+    agreed=mean<(.28 if strict else .32) and bad<(9 if strict else 12) and stretch<(12 if strict else 16)
     score=mean+max(0,bad-5)*.02+max(0,stretch-7)*.01+(1-ratio)*.3
     detail=f'acoustic error {mean:.3f}; mismatch {bad*.04:.2f}s near {worst[0]*.04:.2f}s/{worst[1]*.04:.2f}s; timing stretch {stretch*.04:.2f}s'
     return agreed,score,detail
@@ -228,7 +227,7 @@ def consensus(text,render,passes,max_gap,extra=2):
             x=checked_speech(render(text),text,max_gap=max_gap,strict_edges=True)
             artifact_check(x)
             for i,y in enumerate(takes):
-                result=compare_takes(y,x);pairs[i,len(takes)]=result
+                result=compare_takes(y,x,strict=target>=3);pairs[i,len(takes)]=result
                 if not result[0]:print('Duplicate disagreement:',result[2],';',repr(text[:80]),flush=True)
             takes.append(x)
             if len(takes)<target:continue
@@ -260,6 +259,39 @@ def join_checked(pieces,rate=24000,gap=.06):
         out.append(x)
     return np.concatenate(out) if out else np.zeros(0,dtype=np.float32)
 
+def clean_signal(samples):
+    """Repair only isolated sample impulses and small DC bias; don't erase quiet speech."""
+    import numpy as np
+    x=np.asarray(samples,dtype=np.float32).reshape(-1).copy()
+    if not x.size or not np.isfinite(x).all():raise SpeechQualityError('Invalid waveform')
+    mean=float(x.mean())
+    if .001<abs(mean)<=.02:x-=mean
+    if len(x)>4:
+        # A single near-full-scale sample with two quiet neighbors on either side
+        # is a digital impulse, not a normal multi-sample phoneme.
+        core=x[2:-2]
+        mask=(np.abs(core)>.8)&(np.abs(x[1:-3])<.025)&(np.abs(x[3:-1])<.025)&(np.abs(x[:-4])<.025)&(np.abs(x[4:])<.025)
+        if mask.any():
+            core[mask]=(x[1:-3][mask]+x[3:-1][mask])*.5
+            print(f'Repaired {int(mask.sum())} isolated digital impulse(s)',flush=True)
+    return x
+
+def verify_alternate_split(text,whole,render,max_gap):
+    """Higher-quality modes: use differently segmented speech as an extra witness.
+    If the whole phrase disagrees with independently verified subphrases, use
+    the complete verified subphrase sequence, not an arbitrary waveform splice.
+    """
+    pieces=retry_pieces(text)
+    if not pieces or len(text)<32:return whole
+    if canonical(''.join(pieces))!=canonical(text):raise SpeechQualityError('Alternate split lost text')
+    split=join_checked([consensus(piece,render,2,max_gap,extra=2) for piece in pieces])
+    split=checked_speech(split,text,max_gap=max_gap,strict_edges=True)
+    artifact_check(split)
+    same,score,detail=compare_takes(whole,split)
+    if same:return whole
+    print('Alternate segmentation disagrees; keeping complete verified smaller phrases:',detail,flush=True)
+    return split
+
 def render_checked(text,render,fallback=None,depth=0,*,attempts=DEFAULT_RETRIES,max_gap=DEFAULT_GAP,passes=1):
     """Retry the same phrase, then split at word boundaries; validate every result.
     Bounded retries prevent an endless loop on an unsupported language or broken voice.
@@ -267,7 +299,10 @@ def render_checked(text,render,fallback=None,depth=0,*,attempts=DEFAULT_RETRIES,
     import numpy as np
     if not has_speech(text):return np.zeros(2400,dtype=np.float32)
     def verified(engine):
-        if passes>=2:return consensus(text,engine,passes,max_gap,extra=min(2,attempts-1))
+        if passes>=2:
+            chosen=consensus(text,engine,passes,max_gap,extra=min(2,attempts-1))
+            if passes>=3 and depth==0:return verify_alternate_split(text,chosen,engine,max_gap)
+            return chosen
         return checked_speech(engine(text),text,max_gap=max_gap,strict_edges=True)
     last=None
     for attempt in range(max(1,attempts) if passes==1 else min(2,attempts)):
@@ -284,7 +319,7 @@ def render_checked(text,render,fallback=None,depth=0,*,attempts=DEFAULT_RETRIES,
     if pieces:
         if canonical(''.join(pieces))!=canonical(text):raise SpeechQualityError('Retry split lost text')
         try:
-            result=np.concatenate([render_checked(piece,render,fallback,depth+1,attempts=attempts,max_gap=max_gap,passes=passes) for piece in pieces])
+            result=join_checked([render_checked(piece,render,fallback,depth+1,attempts=attempts,max_gap=max_gap,passes=passes) for piece in pieces])
             return checked_speech(result,text,max_gap=max_gap,strict_edges=True)
         except SpeechQualityError as exc:
             last=exc

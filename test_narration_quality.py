@@ -26,6 +26,24 @@ class QualityTests(unittest.TestCase):
         takes=iter([missing,good,good2])
         picked=q.consensus('A longer sentence contains several distinct sounds.',lambda _:next(takes),2,1.)
         self.assertGreater(len(picked),len(missing))
+    def test_alternate_split_detects_shared_omission(self):
+        text='A complete phrase contains enough distinct words.'
+        whole=syllables((160,540))
+        pieces=q.retry_pieces(text)
+        calls=[]
+        def engine(piece):
+            calls.append(piece)
+            self.assertIn(piece,pieces)
+            return syllables((160,540,1550)) if piece==pieces[0] else syllables((360,2200,750))
+        fixed=q.verify_alternate_split(text,whole,engine,1.)
+        self.assertGreater(len(fixed),len(whole)*2)
+        self.assertEqual(calls,[pieces[0]]*2+[pieces[1]]*2)
+    def test_isolated_impulse_repair(self):
+        x=np.zeros(24000,dtype=np.float32);x[1000]=.95
+        fixed=q.clean_signal(x)
+        self.assertAlmostEqual(float(fixed[1000]),0.,places=5)
+        clean=syllables()
+        self.assertTrue(np.allclose(q.clean_signal(clean),clean,atol=.002))
     def test_artifacts(self):
         with self.assertRaises(q.SpeechQualityError):q.artifact_check(tone(2))
         with self.assertRaises(q.SpeechQualityError):q.artifact_check(np.ones(24000)*.3)
