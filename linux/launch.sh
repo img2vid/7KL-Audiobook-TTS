@@ -25,7 +25,7 @@ exec 9>"$base/setup.lock"
 flock 9
 commit=3cc2094d9c7123336eda7e299ac0bc90319ca9ff
 # Use a content-specific application directory; the AppImage mount is read-only.
-revision="$(cd "$source_dir" && sha256sum ./*.py launch.sh | sha256sum | cut -c1-16)"
+revision="$(cd "$source_dir" && { sha256sum ./*.py launch.sh; if [[ -f vendor/manifest.json ]]; then sha256sum vendor/manifest.json; fi; } | sha256sum | cut -c1-16)"
 app="$base/app-$revision"
 mkdir -p "$app"
 cp -f "$source_dir"/*.py "$source_dir"/LICENSE "$source_dir"/NOTICE.md "$source_dir"/THIRD_PARTY.md "$source_dir"/UPSTREAM-LICENSE.txt "$app/"
@@ -38,7 +38,11 @@ if [[ ! -x "$base/tools/uv" ]]; then
 fi
 if [[ ! -f "$app/upstream/Utility/language_list.md" ]]; then
   t="$(mktemp -d)"
-  curl --fail --location --retry 3 -o "$t/upstream.tar.gz" "https://codeload.github.com/DigitalPhonetics/IMS-Toucan/tar.gz/$commit"
+  if [[ -f "$source_dir/vendor/IMS-Toucan-$commit.tar.gz" ]]; then
+    cp "$source_dir/vendor/IMS-Toucan-$commit.tar.gz" "$t/upstream.tar.gz"
+  else
+    curl --fail --location --retry 3 -o "$t/upstream.tar.gz" "https://codeload.github.com/DigitalPhonetics/IMS-Toucan/tar.gz/$commit"
+  fi
   tar -xzf "$t/upstream.tar.gz" -C "$t"
   rm -rf "$app/upstream"
   mv "$t/IMS-Toucan-$commit" "$app/upstream"
@@ -55,6 +59,9 @@ if [[ ! -f "$venv/.ready" ]]; then
   uv pip install --python "$venv/bin/python" torch==2.4.0 torchaudio==2.4.0 --index-url "$index"
   grep -Ev '^(torch|torchaudio|huggingface-hub)[~=<>!]' "$app/upstream/requirements.txt" > "$app/requirements-linux.txt"
   printf '%s\n' 'huggingface-hub==0.30.2' 'pyarrow==14.0.2' 'fsspec==2024.12.0' 'setuptools<81' 'pypdf==5.9.0' 'imageio-ffmpeg==0.6.0' >> "$app/requirements-linux.txt"
+  if compgen -G "$source_dir/vendor/wheels/*.whl" >/dev/null; then
+    uv pip install --python "$venv/bin/python" --no-deps --no-index "$source_dir"/vendor/wheels/*.whl
+  fi
   uv pip install --python "$venv/bin/python" -r "$app/requirements-linux.txt"
   uv pip check --python "$venv/bin/python"
   (

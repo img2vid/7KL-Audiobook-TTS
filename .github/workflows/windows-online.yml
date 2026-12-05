@@ -24,6 +24,8 @@ jobs:
           git archive --format=zip --output="$zip" HEAD
           if ($LASTEXITCODE -ne 0) { throw 'git archive failed' }
           Expand-Archive -LiteralPath $zip -DestinationPath $src -Force
+          python packaging/prepare_vendor.py "$src\vendor"
+          if ($LASTEXITCODE -ne 0) { throw 'Vendor staging failed' }
           $dist = Join-Path $PWD 'dist'
           New-Item -ItemType Directory -Force $dist | Out-Null
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
@@ -67,6 +69,31 @@ jobs:
           name: Linux-flatpak-package
           path: dist-flatpak/*
           if-no-files-found: error
+  model-pack:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 packaging/prepare_model_pack.py dist-models
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Toucan-core-model-pack
+          path: dist-models/*
+          if-no-files-found: error
+  publish-model-pack:
+    needs: [publish-windows, model-pack]
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Toucan-core-model-pack
+          path: release
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release upload "v3.2.0-${GITHUB_SHA:0:12}" release/* --clobber
   publish-windows:
     needs: build
     runs-on: ubuntu-22.04
@@ -84,11 +111,11 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          tag="v3.1.0-${GITHUB_SHA:0:12}"
+          tag="v3.2.0-${GITHUB_SHA:0:12}"
           test -f release/7KL-Audiobook-TTS-CPU-Online-Setup.exe
           test -f release/7KL-Audiobook-TTS-CUDA-Online-Setup.exe
           if ! gh release view "$tag" >/dev/null 2>&1; then
-            gh release create "$tag" --target "$GITHUB_SHA" --title "7KL Audiobook TTS 3.1.0 (${GITHUB_SHA:0:12})" --prerelease --notes "Preview: Windows CPU/CUDA and Linux online-runtime packages. Internet required for first setup; models download separately. Package builds do not establish successful synthesis on every platform. Source and licensing information accompany the exact tagged revision."
+            gh release create "$tag" --target "$GITHUB_SHA" --title "7KL Audiobook TTS 3.2.0 (${GITHUB_SHA:0:12})" --prerelease --notes "Preview: Windows CPU/CUDA and Linux packages with bundled engine source and selected redistributable wheels; optional core model pack. Internet required for first setup; models download separately. Package builds do not establish successful synthesis on every platform. Source and licensing information accompany the exact tagged revision."
           fi
           gh release upload "$tag" release/* --clobber
   publish-native:
@@ -104,7 +131,7 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh release upload "v3.1.0-${GITHUB_SHA:0:12}" release/* --clobber
+        run: gh release upload "v3.2.0-${GITHUB_SHA:0:12}" release/* --clobber
   publish-flatpak:
     needs: [publish-windows, linux-flatpak]
     runs-on: ubuntu-22.04
@@ -118,4 +145,4 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh release upload "v3.1.0-${GITHUB_SHA:0:12}" release/* --clobber
+        run: gh release upload "v3.2.0-${GITHUB_SHA:0:12}" release/* --clobber

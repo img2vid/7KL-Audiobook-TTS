@@ -30,6 +30,17 @@ def setup():
                 if source.is_file(): shutil.copy2(source,dst)
                 else: raise
         os.symlink=symlink
+    # Optional release model pack, installed by the user under DATA/ModelPack.
+    # Only the allowlisted first-party files are used; other upstream downloads retain their behavior.
+    import huggingface_hub
+    original_download = huggingface_hub.hf_hub_download
+    allowed = {'ToucanTTS.pt','Vocoder.pt','embedding_gan.pt','iso_to_fullname.json','iso_lookup.json','supervised_languages.json'}
+    def bundled_download(repo_id, filename, *args, **kwargs):
+        local=DATA/'ModelPack'/filename
+        if repo_id=='Flux9665/ToucanTTS' and filename in allowed and local.is_file() and not kwargs.get('force_download') and not kwargs.get('revision'):
+            return str(local)
+        return original_download(repo_id,filename,*args,**kwargs)
+    huggingface_hub.hf_hub_download=bundled_download
     sys.path.insert(0,str(UP)); os.chdir(UP)
     from Utility import storage_config
     storage_config.MODEL_DIR = str(DATA/'Models')

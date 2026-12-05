@@ -29,7 +29,12 @@ try {
     New-Item -ItemType Directory -Force $Stage | Out-Null
     # Retrieve exact audited upstream source rather than a moving branch.
     $zip=Join-Path $Cache "upstream-$Commit.zip"
-    Download "https://codeload.github.com/DigitalPhonetics/IMS-Toucan/zip/$Commit" $zip
+    $bundled=Join-Path $Root "vendor\IMS-Toucan-$Commit.tar.gz"
+    if ((Test-Path $bundled) -and !(Test-Path (Join-Path $Cache "source-$Commit\IMS-Toucan-$Commit\README.md"))) {
+        New-Item -ItemType Directory -Force (Join-Path $Cache "source-$Commit") | Out-Null
+        Run 'tar.exe' @('-xzf',$bundled,'-C',(Join-Path $Cache "source-$Commit"))
+    }
+    if (!(Test-Path (Join-Path $Cache "source-$Commit\IMS-Toucan-$Commit\README.md"))) { Download "https://codeload.github.com/DigitalPhonetics/IMS-Toucan/zip/$Commit" $zip }
     $extract=Join-Path $Cache "source-$Commit"
     if (!(Test-Path (Join-Path $extract "IMS-Toucan-$Commit\README.md"))) { Expand-Archive -LiteralPath $zip -DestinationPath $extract -Force }
     Copy-Item -Recurse (Join-Path $extract "IMS-Toucan-$Commit") (Join-Path $Stage 'upstream')
@@ -61,6 +66,8 @@ try {
     $lines=Get-Content (Join-Path $Stage 'upstream\requirements.txt') | Where-Object {$_ -notmatch '^(torch|torchaudio|huggingface-hub)[~=<>!]'}
     $lines += @('huggingface-hub==0.30.2','pyarrow==14.0.2','fsspec==2024.12.0','setuptools<81','pypdf==5.9.0','imageio-ffmpeg==0.6.0')
     Set-Content -Encoding ASCII $req $lines
+    $wheels=@(Get-ChildItem (Join-Path $Root 'vendor\wheels') -Filter '*.whl' -File -ErrorAction SilentlyContinue | ForEach-Object {$_.FullName})
+    if ($wheels.Count -gt 0) { Run $uv (@('pip','install','--break-system-packages','--python',$py,'--no-deps','--no-index') + $wheels) }
     Run $uv @('pip','install','--break-system-packages','--python',$py,'-r',$req)
     Run $uv @('pip','check','--python',$py)
     # Official 1.52.0 x64 asset uses a generic filename. SHA256 from Microsoft winget manifest.

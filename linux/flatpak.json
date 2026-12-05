@@ -21,16 +21,39 @@
         "-DBUILD_SHARED_LIBS=ON",
         "-DBUILD_TESTING=OFF",
         "-DUSE_LIBPCAUDIO=OFF",
-        "-DUSE_LIBSONIC=OFF",
         "-DUSE_MBROLA=OFF",
-        "-DCMAKE_INSTALL_LIBDIR=lib"
+        "-DCMAKE_INSTALL_LIBDIR=lib",
+        "-DUSE_LIBSONIC=ON",
+        "-DFETCHCONTENT_FULLY_DISCONNECTED=ON",
+        "-DFETCHCONTENT_SOURCE_DIR_SONIC-GIT=/run/build/espeak-ng/sonic-source",
+        "-DCMAKE_POSITION_INDEPENDENT_CODE=ON",
+        "-DCMAKE_C_STANDARD=99"
       ],
       "sources": [
         {
           "type": "archive",
           "path": "espeak-ng-1.52.0-source.tar.gz",
           "sha256": "ESPEAK_HASH"
+        },
+        {
+          "type": "archive",
+          "path": "sonic-fbf75c3-source.tar.gz",
+          "sha256": "SONIC_HASH",
+          "dest": "sonic-source"
+        },
+        {
+          "type": "shell",
+          "commands": [
+            "sed -i 's/^add_subdirectory(tests)$/if(BUILD_TESTING)\\n  add_subdirectory(tests)\\nendif()/' CMakeLists.txt"
+          ]
         }
+      ],
+      "post-install": [
+        "install -d /app/share/licenses/espeak-ng /app/share/licenses/sonic",
+        "find . -maxdepth 1 -type f \\( -iname 'copying*' -o -iname 'license*' \\) -exec cp {} /app/share/licenses/espeak-ng/ \\;",
+        "find sonic-source -maxdepth 1 -type f \\( -iname 'copying*' -o -iname 'license*' \\) -exec cp {} /app/share/licenses/sonic/ \\;",
+        "test -n \"$(ls -A /app/share/licenses/espeak-ng)\"",
+        "test -n \"$(ls -A /app/share/licenses/sonic)\""
       ]
     },
     {
@@ -50,6 +73,9 @@
           "path": "portaudio-19.7.0-source.tar.gz",
           "sha256": "PORTAUDIO_HASH"
         }
+      ],
+      "post-install": [
+        "install -Dm644 LICENSE.txt /app/share/licenses/portaudio/LICENSE.txt"
       ]
     },
     {
@@ -57,7 +83,7 @@
       "buildsystem": "simple",
       "build-commands": [
         "install -d /app/share/7kl-audiobook-tts /app/bin /app/share/applications /app/share/icons/hicolor/scalable/apps",
-        "cp *.py LICENSE NOTICE.md THIRD_PARTY.md UPSTREAM-LICENSE.txt README.md /app/share/7kl-audiobook-tts/",
+        "cp *.py LICENSE NOTICE.md THIRD_PARTY.md UPSTREAM-LICENSE.txt README.md /app/share/7kl-audiobook-tts/; cp -a vendor /app/share/7kl-audiobook-tts/",
         "install -m755 launch.sh /app/share/7kl-audiobook-tts/launch.sh",
         "ln -s /app/share/7kl-audiobook-tts/launch.sh /app/bin/7kl-audiobook-tts",
         "install -m644 io.github.img2vid.SevenKLAudiobookTTS.desktop /app/share/applications/",
