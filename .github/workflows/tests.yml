@@ -11,6 +11,12 @@ jobs:
         with:
           python-version: '3.10'
       - run: sudo apt-get update && sudo apt-get install -y espeak-ng
-      - run: pip install numpy==1.26.4 imageio-ffmpeg==0.6.0
+      - run: pip install numpy==1.26.4 imageio-ffmpeg==0.6.0 Unidecode==1.3.8
       - run: python -m compileall -q .
-      - run: python -m unittest test_worker test_audiobook test_production
+      - run: python -m unittest test_worker test_audiobook test_production test_wide_languages
+      - name: Validate original extended G2P checkpoint (CPU only)
+        env:
+          SEVENKL_TEST_G2P: '1'
+          OPENBLAS_NUM_THREADS: '2'
+          OMP_NUM_THREADS: '2'
+        run: python -m unittest test_wide_languages.WideTests.test_real_model_when_enabled

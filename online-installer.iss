@@ -2,7 +2,7 @@
 [Setup]
 AppId=7KL.Audiobook.TTS.Piper
 AppName={#AppName} (CPU)
-AppVersion=4.0.0
+AppVersion=4.1.0
 AppPublisher=7KL Audiobook TTS contributors
 DefaultDirName={localappdata}\Programs\7KL-Audiobook-TTS-Piper
 DefaultGroupName=7KL Audiobook TTS (Piper CPU)
@@ -60,6 +60,9 @@ Type: files; Name: "{app}\manifest.json"
 Type: files; Name: "{app}\not-bundled.json"
 Type: filesandordirs; Name: "{app}\voices"
 Type: files; Name: "{app}\requirements-cpu.txt"
+Type: files; Name: "{app}\wide_languages.py"
+Type: files; Name: "{app}\language_catalog_data.py"
+Type: files; Name: "{app}\test_wide_languages.py"
 [Code]
 procedure CurStepChanged(CurStep: TSetupStep);
 var
