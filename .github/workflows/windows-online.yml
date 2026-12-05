@@ -26,6 +26,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Icon generation failed' }
           python packaging/prepare_vendor.py "$src\vendor"
           if ($LASTEXITCODE -ne 0) { throw 'Vendor staging failed' }
+          python -m pip install --no-deps --no-index (Get-ChildItem "$src\vendor\wheels\*.whl" | ForEach-Object {$_.FullName})
+          if ($LASTEXITCODE -ne 0) { throw 'Bundled wheel installation failed' }
+          python -m pip install numpy==1.26.4 "coloredlogs" "flatbuffers" "packaging" "protobuf" "sympy"
+          if ($LASTEXITCODE -ne 0) { throw 'CPU runtime test dependencies failed' }
+          Copy-Item -Recurse "$src\vendor\voices" "$PWD\voices"
+          python -m unittest test_worker.Tests.test_piper_real_if_bundled
+          if ($LASTEXITCODE -ne 0) { throw 'Actual Piper CPU synthesis smoke test failed' }
           $dist = Join-Path $PWD 'dist'
           New-Item -ItemType Directory -Force $dist | Out-Null
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"

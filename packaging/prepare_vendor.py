@@ -33,7 +33,7 @@ def main():
     for name,url in [
         ('piper-1.3.0.tar.gz','https://codeload.github.com/OHF-Voice/piper1-gpl/tar.gz/refs/tags/v1.3.0'),
         ('piper-espeak-212928b.tar.gz','https://codeload.github.com/espeak-ng/espeak-ng/tar.gz/212928b394a96e8fd2096616bfd54e17845c48f6'),
-        ('onnxruntime-1.20.1.tar.gz','https://codeload.github.com/microsoft/onnxruntime/tar.gz/refs/tags/v1.20.1')]:
+        ('piper-source-build-info.txt','https://raw.githubusercontent.com/OHF-Voice/piper1-gpl/v1.3.0/CMakeLists.txt')]:
         digest=save(dest/'sources'/name,get(url));records.append({'file':'sources/'+name,'sha256':digest,'source':url})
     # The default voice uses the original MIT model repository and public-domain LJ Speech dataset.
     voice='en_US-ljspeech-medium'
@@ -41,8 +41,9 @@ def main():
     card=get(url+'MODEL_CARD')
     if b'public domain' not in card.lower():raise ValueError('Unexpected default voice dataset license')
     for name,data in [(voice+'.MODEL_CARD',card),(voice+'.onnx',get(url+voice+'.onnx')),(voice+'.onnx.json',get(url+voice+'.onnx.json'))]:
-        digest=save(dest/'voices'/name,data);records.append({'file':'voices/'+name,'sha256':digest,'source':url+name})
-    save(dest/'licenses'/'voice-repository-README.md',get('https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/README.md'))
+        digest=save(dest/'voices'/name,data);records.append({'file':'voices/'+name,'sha256':digest,'source':url+('MODEL_CARD' if name.endswith('.MODEL_CARD') else name)})
+    save(dest/'licenses'/'voice-repository-README.md',get('https://huggingface.co/rhasspy/piper-voices/resolve/main/README.md'))
+    save(dest/'licenses'/'onnxruntime-source.txt',b'ONNX Runtime 1.20.1 source: https://github.com/microsoft/onnxruntime/tree/v1.20.1\nMIT license and third-party notices retained from original wheel.\n')
     # Official uv and Python archives; retain upstream notices inside original archives.
     # The source and build recipes are identified in the license inventory.
     win=os.name=="nt"
@@ -59,7 +60,6 @@ def main():
     pysha="c03f820a22dceed603d810efa82bb0c041db2a7e58a5e4f6c50561664e543413" if win else "62a48f22b868d848efa350cc783e22bbb32734829bc556a0c2db3dc966d0a8e8"
     pyurl="https://github.com/astral-sh/python-build-standalone/releases/download/20250814/"+pyname.replace("+","%2B")
     # Linux and Windows builds are kept unmodified. Require original license files.
-    import io
     pydata=get(pyurl)
     with tarfile.open(fileobj=io.BytesIO(pydata)) as archive:
         notices=[x for x in archive.getmembers() if x.isfile() and ("/licenses/" in x.name.lower() or pathlib.PurePosixPath(x.name).name.lower().startswith("license"))]

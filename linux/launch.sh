@@ -24,7 +24,6 @@ exec > >(tee -a "$log") 2>&1
 trap 'echo "Setup failed. See $log"; if command -v zenity >/dev/null 2>&1; then zenity --error --text="7KL setup failed. See $log" 2>/dev/null || true; fi' ERR
 exec 9>"$base/setup.lock"
 flock 9
-commit=3cc2094d9c7123336eda7e299ac0bc90319ca9ff
 # Use a content-specific application directory; the AppImage mount is read-only.
 revision="$(cd "$source_dir" && { sha256sum ./*.py launch.sh; if [[ -f vendor/manifest.json ]]; then sha256sum vendor/manifest.json; fi; } | sha256sum | cut -c1-16)"
 app="$base/app-$revision"
@@ -63,6 +62,7 @@ if [[ ! -f "$venv/.ready" ]]; then
   uv pip install --python "$venv/bin/python" -r "$source_dir/requirements-cpu.txt" "${wheel_args[@]}"
   uv pip check --python "$venv/bin/python"
   (cd "$app"; QT_QPA_PLATFORM=offscreen "$venv/bin/python" -c 'from PyQt5.QtWidgets import QApplication;from desktop import Window; a=QApplication([]);w=Window();assert len(w.langs)>10')
+  (cd "$app"; "$venv/bin/python" -m unittest test_worker.Tests.test_piper_real_if_bundled test_worker.Tests.test_espeak_real)
   touch "$venv/.ready"
 fi
 if command -v ffmpeg >/dev/null 2>&1; then export IMAGEIO_FFMPEG_EXE="$(command -v ffmpeg)"; fi

@@ -27,10 +27,10 @@ Section: sound
 Priority: optional
 Architecture: amd64
 Maintainer: 7KL Audiobook TTS contributors <noreply@github.com>
-Depends: bash, curl, ca-certificates, tar, gzip, coreutils, util-linux, espeak-ng, libespeak-ng1, libportaudio2, libsndfile1, libgl1, libegl1, libxkbcommon-x11-0, libxcb-xinerama0, libxcb-icccm4, libxcb-image0, libxcb-keysyms1, libxcb-render-util0, libxcb-xkb1, ffmpeg
+Depends: bash, curl, ca-certificates, tar, gzip, coreutils, util-linux, espeak-ng, libespeak-ng1, libgl1, libegl1, libxkbcommon-x11-0, libxcb-xinerama0, libxcb-icccm4, libxcb-image0, libxcb-keysyms1, libxcb-render-util0, libxcb-xkb1, ffmpeg
 Recommends: zenity
 Description: Multilingual audiobook maker (online runtime setup)
- Installs the application and fetches the CPU speech runtime on first launch.
+ Installs the application and includes Piper and a starter voice; installs remaining CPU libraries on first launch.
 EOF
 dpkg-deb --root-owner-group --build "$stage" "$dist/7kl-audiobook-tts_${version}_amd64.deb"
 dpkg-deb -I "$dist/7kl-audiobook-tts_${version}_amd64.deb"
@@ -45,7 +45,7 @@ Summary: Multilingual audiobook maker (online runtime setup)
 License: GPL-3.0-only AND Apache-2.0
 BuildArch: x86_64
 AutoReqProv: no
-Requires: bash, curl, ca-certificates, tar, gzip, coreutils, util-linux, espeak-ng, portaudio, libsndfile, libglvnd-glx, libglvnd-egl, libxkbcommon-x11, xcb-util-wm, xcb-util-image, xcb-util-keysyms, xcb-util-renderutil
+Requires: bash, curl, ca-certificates, tar, gzip, coreutils, util-linux, espeak-ng, libglvnd-glx, libglvnd-egl, libxkbcommon-x11, xcb-util-wm, xcb-util-image, xcb-util-keysyms, xcb-util-renderutil
 %description
 Installs the application and fetches the CPU speech runtime on first launch.
 %install

@@ -1,4 +1,4 @@
-param([ValidateSet('CPU','CUDA')][string]$Compute='CPU', [string]$InstallTo='')
+param([ValidateSet('CPU')][string]$Compute='CPU', [string]$InstallTo='')
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12
@@ -122,7 +122,7 @@ try {
         }
     }
     Run $iscc @("/DStage=$Stage","/DDist=$Dist","/DCompute=$Compute",(Join-Path $Root 'installer.iss'))
-    $output=Join-Path $Dist "7KL-Audiobook-TTS-$Compute-Setup.exe"
+    $output=Join-Path $Dist "7KL-Audiobook-TTS-Piper-Setup.exe"
     if (!(Test-Path $output)) {throw 'Installer not produced'}
     (Get-FileHash -Algorithm SHA256 $output).Hash | Set-Content "$output.sha256.txt"
     Write-Host "SUCCESS: $output" -ForegroundColor Green

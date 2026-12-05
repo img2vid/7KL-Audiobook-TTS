@@ -38,4 +38,4 @@ Uninstall Windows through Settings → Apps → Installed apps. Existing audiobo
 
 ## License
 
-GPL-3.0-only wrapper; Piper GPL-3.0-or-later; ONNX Runtime MIT; eSpeak NG GPL-3.0-or-later. Original notices and source archives accompany the bundled components. See [NOTICE](NOTICE.md), [third-party terms](THIRD_PARTY.md), [historical engine attribution](docs/NEURAL-EDITION-HISTORY.md) and [issues](https://github.com/img2vid/7KL-Audiobook-TTS/issues). This is a preview, not a guarantee of hardware compatibility or a complete third-party legal audit.
+GPL-3.0-only wrapper; Piper GPL-3.0-or-later; ONNX Runtime MIT; eSpeak NG GPL-3.0-or-later. Original notices and Piper/eSpeak source archives accompany the bundled components; ONNX Runtime's exact source revision is linked. See [NOTICE](NOTICE.md), [third-party terms](THIRD_PARTY.md), [historical engine attribution](docs/NEURAL-EDITION-HISTORY.md) and [issues](https://github.com/img2vid/7KL-Audiobook-TTS/issues). This is a preview, not a guarantee of hardware compatibility or a complete third-party legal audit.
