@@ -81,8 +81,8 @@ class Window(QMainWindow, Studio):
         for code,(name,_) in wide.CATALOG.items():
             self.target_labels[code]=f'{name} — '+('eSpeak available' if wide.iso3(code) in available else 'extended / check Piper')+f' ({code})'
         s['target']=self.combo(f,'Target language',sorted(self.target_labels.values(),key=str.casefold),self.target_labels['eng'],editable=True)
-        s['language_mode']=self.combo(f,'Pronunciation mode',['native','hybrid','transphone','custom'])
-        explanation=QLabel('Native: matching Piper voice or eSpeak. Hybrid: eSpeak phonemes through Piper, or explicit surrogate. Transphone: experimental CPU pronunciation model for more languages. Custom: IPA text or your own JSON rules. Extended results are approximate, not native voices.');explanation.setWordWrap(True);f.addRow(explanation)
+        s['language_mode']=self.combo(f,'Pronunciation mode',['native','hybrid','transphone','transphone-wide','custom'])
+        explanation=QLabel('Native: matching Piper voice or eSpeak. Hybrid: eSpeak phonemes through Piper, or explicit surrogate. Transphone: experimental CPU pronunciation for related languages. Transphone-wide: additionally allow unrelated script/region surrogates. Custom: IPA text or your own JSON rules. Extended results are approximate, not native voices.');explanation.setWordWrap(True);f.addRow(explanation)
         s['g2p_hint']=self.line(f,'Optional trained ISO-639-3 pronunciation surrogate')
         s['lexicon']=self.line(f,'Optional custom IPA dictionary / rules (JSON)',mode='open')
         self.button(f,'Show language route / related voices',self.show_language_route)

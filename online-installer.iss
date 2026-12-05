@@ -63,6 +63,7 @@ Type: files; Name: "{app}\requirements-cpu.txt"
 Type: files; Name: "{app}\wide_languages.py"
 Type: files; Name: "{app}\language_catalog_data.py"
 Type: files; Name: "{app}\test_wide_languages.py"
+Type: files; Name: "{app}\language_regions.py"
 [Code]
 procedure CurStepChanged(CurStep: TSetupStep);
 var

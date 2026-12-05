@@ -14,6 +14,10 @@ class WideTests(unittest.TestCase):
         cfg['language_mode']='hybrid';self.assertEqual(w.route(cfg,'eng',{'en','bn'}),('hybrid','bn'))
         cfg['language_mode']='transphone';self.assertEqual(w.route(cfg,'eng',{'en'}),('transphone',None))
         cfg.update(engine='espeak',language_mode='native');self.assertEqual(w.route(cfg,'eng',{'en','bn'}),('native','bn'))
+    def test_wide_surrogate(self):
+        self.assertEqual(w.broad_tag('ben',{'ben','eng'},'বাংলা')[0],'ben')
+        self.assertEqual(w.broad_tag('aaa',{'eng','swh'},'hello')[0],'swh')
+        self.assertEqual(w.route({'target':'aaa','engine':'piper','language_mode':'transphone-wide'},'eng',{}),('transphone-wide',None))
     def test_lexicon(self):
         with tempfile.TemporaryDirectory() as t:
             p=Path(t)/'rules.json';p.write_text(json.dumps({'words':{'hi':'haɪ'},'rules':{'sh':'ʃ','a':'a'}}),encoding='utf-8')

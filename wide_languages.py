@@ -3,6 +3,7 @@
 import collections, functools, hashlib, io, json, math, os, pickle, re, shutil, tarfile, unicodedata, urllib.request, zipfile
 from pathlib import Path
 from language_catalog_data import CATALOG
+from language_regions import REGIONS
 
 PAIR_TEXT='aa aar ab abk ae ave af afr ak aka am amh an arg ar ara as asm av ava ay aym az aze ba bak be bel bg bul bh bih bi bis bm bam bn ben bo bod br bre bs bos ca cat ce che ch cha co cos cr cre cs ces cu chu cv chv cy cym da dan de deu dv div dz dzo ee ewe el ell en eng eo epo es spa et est eu eus fa fas ff ful fi fin fj fij fo fao fr fra fy fry ga gle gd gla gl glg gn grn gu guj gv glv ha hau he heb hi hin ho hmo hr hrv ht hat hu hun hy hye hz her ia ina id ind ie ile ig ibo ii iii ik ipk io ido is isl it ita iu iku ja jpn jv jav ka kat kg kon ki kik kj kua kk kaz kl kal km khm kn kan ko kor kr kau ks kas ku kur kv kom kw cor ky kir la lat lb ltz lg lug li lim ln lin lo lao lt lit lu lub lv lav mg mlg mh mah mi mri mk mkd ml mal mn mon mr mar ms msa mt mlt my mya na nau nb nob nd nde ne nep ng ndo nl nld nn nno no nor nr nbl nv nav ny nya oc oci oj oji om orm or ori os oss pa pan pi pli pl pol ps pus pt por qu que rm roh rn run ro ron ru rus rw kin sa san sc srd sd snd se sme sg sag si sin sk slk sl slv sm smo sn sna so som sq sqi sr srp ss ssw st sot su sun sv swe sw swa ta tam te tel tg tgk th tha ti tir tk tuk tl tgl tn tsn to ton tr tur ts tso tt tat tw twi ty tah ug uig uk ukr ur urd uz uzb ve ven vi vie vo vol wa wln wo wol xh xho yi yid yo yor za zha zh zho zu zul'
 _parts=PAIR_TEXT.split();ISO=dict(zip(_parts[::2],_parts[1::2]))
@@ -48,7 +49,7 @@ def route(cfg,voice_iso,espeak_codes):
         if mode=='hybrid' and cfg.get('lang') in espeak_codes:return 'surrogate',cfg['lang']
         raise ValueError('No native eSpeak voice. Choose Piper experimental mode or explicitly choose a surrogate in hybrid mode.')
     if mode=='custom':return 'custom',None
-    if mode=='transphone':return 'transphone',None
+    if mode in ('transphone','transphone-wide'):return mode,None
     if same_language(target,voice_iso):return 'native',None
     if mode=='hybrid':
         if direct:return 'hybrid',direct
@@ -137,6 +138,41 @@ def read_checkpoint(path):
     if not isinstance(state,dict) or not all(isinstance(k,str) and isinstance(v,np.ndarray) for k,v in state.items()):raise ValueError('Expected a plain tensor state dictionary')
     return {k.removeprefix('module.'):np.asarray(v,dtype=np.float32) for k,v in state.items()}
 
+# Broad fallback is deliberately opt-in: geography and writing system are not linguistic identity.
+SCRIPT_TAGS={
+ 'BENGALI':('ben','asm'),'DEVANAGARI':('hin','mar','npi','nep','san'),
+ 'TAMIL':('tam',),'TELUGU':('tel',),'KANNADA':('kan',),'MALAYALAM':('mal',),
+ 'GUJARATI':('guj',),'GURMUKHI':('pan',),'ORIYA':('ory','ori'),
+ 'SINHALA':('sin',),'ARABIC':('arb','ara','pes','fas','urd','pus'),
+ 'CYRILLIC':('rus','ukr','bul','srp','kaz'),'GREEK':('ell',),
+ 'HEBREW':('heb',),'THAI':('tha',),'LAO':('lao',),'KHMER':('khm',),
+ 'MYANMAR':('mya',),'GEORGIAN':('kat',),'ARMENIAN':('hye',),
+ 'ETHIOPIC':('amh','tir'),'HANGUL':('kor',),'HIRAGANA':('jpn',),
+ 'KATAKANA':('jpn',),'CJK':('cmn','zho','jpn'),'TIBETAN':('bod',),
+}
+AREA_TAGS={
+ 'Africa':('swh','swa','hau','yor','zul','ibo','eng','fra'),
+ 'Papunesia':('ind','msa','zlm','tgl','eng'),
+ 'Australia':('eng','pjt','wbp'),
+ 'North America':('eng','spa','nav','cre','fra'),
+ 'South America':('spa','por','que','gug','eng'),
+ 'Eurasia':('eng','fra','spa','deu','rus','hin','tur','cmn')
+}
+def broad_tag(target,tags,text):
+    counts=collections.Counter()
+    for c in text:
+        if c.isalpha():
+            name=unicodedata.name(c,'')
+            for script in SCRIPT_TAGS:
+                if name.startswith(script+' '):counts[script]+=1;break
+    if counts:
+        script=counts.most_common(1)[0][0]
+        for candidate in SCRIPT_TAGS[script]:
+            if candidate in tags:return candidate,'script '+script
+    area=REGIONS.get(target,REGIONS.get(iso3(target),'')).split(';')[0]
+    for candidate in AREA_TAGS.get(area,())+('eng','spa','fra'):
+        if candidate in tags:return candidate,'regional/general fallback '+(area or 'unknown region')
+    raise ValueError('No broad pronunciation surrogate. Enter a trained ISO-639-3 tag or use custom IPA.')
 class G2P:
     """Simplified NumPy inference of Transphone 042801_base (4+4 layers, 512 dims, 8 heads).
     Uses one related trained tag, not the original ensemble or inventory dictionaries.

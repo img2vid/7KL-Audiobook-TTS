@@ -111,7 +111,7 @@ def make_synth(cfg,threads=2):
     path=Path(cfg['model']) if cfg.get('model') else voice_path(cfg.get('piper_voice',DEFAULT_VOICE))
     with path.with_suffix('.onnx.json').open(encoding='utf-8') as stream:raw=json.load(stream)
     config=PiperConfig.from_dict(raw)
-    mode,code=wide.route(cfg,wide.voice_language(cfg.get('piper_voice',path.stem),raw),espeak_codes() if cfg.get('target') else {})
+    mode,code=wide.route(cfg,wide.voice_language(cfg.get('piper_voice',path.stem),raw),espeak_codes() if cfg.get('target') and cfg.get('language_mode')=='hybrid' else {})
     print('Pronunciation route:',mode,code or cfg.get('target',''),flush=True)
     opts=ort.SessionOptions();opts.intra_op_num_threads=n;opts.inter_op_num_threads=1
     opts.execution_mode=ort.ExecutionMode.ORT_SEQUENTIAL
@@ -131,12 +131,15 @@ def make_synth(cfg,threads=2):
             import hashlib
             if hashlib.sha256(Path(cfg['lexicon']).read_bytes()).hexdigest()!=cfg['lexicon_sha256']:raise ValueError('Pronunciation file changed; use Change voice / regenerate project.')
         lex=wide.Lexicon(cfg['lexicon'])
-    g2p=None;tag=None
-    if mode=='transphone':
+    g2p=None;tag=None;broad_seen=set()
+    if mode in ('transphone','transphone-wide'):
         if not wide.model_ready(DATA):raise FileNotFoundError('Download Extended pronunciation model in Models & tools first.')
         g2p=wide.G2P(wide.model_folder(DATA))
-        tag=g2p.select_tag(cfg['target'],cfg.get('g2p_hint',''))
-        print('Experimental Transphone G2P:',cfg['target'],'via trained tag',tag,'; Piper voice',path.name,flush=True)
+        try:tag=g2p.select_tag(cfg['target'],cfg.get('g2p_hint',''))
+        except ValueError:
+            if mode!='transphone-wide' or cfg.get('g2p_hint'):raise
+            print('No related trained tag; explicitly enabled broad script/region approximation.',flush=True)
+        print('Experimental Transphone G2P:',cfg['target'],'via trained tag',tag or 'script/region surrogate','; Piper voice',path.name,flush=True)
     def synth(text):
         pieces=[]
         for piece in chunks(text, min(250,int(cfg.get('chunk',150)))):
@@ -145,7 +148,13 @@ def make_synth(cfg,threads=2):
                     pieces.append(safe_audio(audio.audio_float_array,audio.sample_rate))
             else:
                 if phonemizer:sentences=[''.join(x) for x in phonemizer.phonemize(code,piece)]
-                elif g2p:sentences=[g2p.phonemize(piece,tag,lex)]
+                elif g2p:
+                    active=tag
+                    if not active:
+                        active,reason=wide.broad_tag(cfg['target'],g2p.tags,piece)
+                        if active not in broad_seen:
+                            print('WARNING: unrelated pronunciation surrogate',active,'('+reason+'); results may be unintelligible.',flush=True);broad_seen.add(active)
+                    sentences=[g2p.phonemize(piece,active,lex)]
                 elif lex:sentences=[lex.phonemize(piece)]
                 else:sentences=[piece]
                 for ipa in sentences:
