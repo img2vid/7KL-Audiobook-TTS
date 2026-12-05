@@ -32,3 +32,5 @@ The optional first-party Toucan core model pack is pinned to 8c2c37a4e6023508d26
 ## Version 3.3 embedded primary models
 
 The same verified model pack now ships inside the six platform packages, with its original card, Apache-2.0 terms, attribution and per-file checksums. Optional model repositories (including SpeechBrain, Transphone and Silero) are fetched through the application's model manager rather than redistributed. Release assets are size-checked before upload. This is a selective redistribution policy, not an audit of the complete PyTorch, CUDA, Qt and FFmpeg binary stacks. PortAudio is configured with CMAKE_POLICY_VERSION_MINIMUM=3.5 to accommodate the Flatpak SDK; the exact source remains attached.
+
+The original 7KL book-and-wave icon (7kl.svg and generated 7kl.ico) and icon generator are part of the GPL-3.0-only wrapper, not IMS-Toucan branding.

@@ -44,6 +44,8 @@ try {
         Write-Host 'Extracting bundled core speech models (no model download)'
         Expand-Archive -LiteralPath $core -DestinationPath $Stage -Force
     }
+    Copy-Item (Join-Path $Root '7kl.svg') $Stage
+    Set-Content -Encoding ASCII (Join-Path $Stage 'compute.txt') $Compute
     # uv provides a relocatable managed CPython with pip-compatible wheel installation.
     $uvdir=Join-Path $Cache 'uv';$uv=Join-Path $uvdir 'uv.exe';$uvzip=Join-Path $Cache 'uv-0.8.22.zip'
     if (!(Test-Path $uv)) { Download 'https://github.com/astral-sh/uv/releases/download/0.8.22/uv-x86_64-pc-windows-msvc.zip' $uvzip; Expand-Archive -LiteralPath $uvzip -DestinationPath $uvdir -Force }
@@ -88,6 +90,10 @@ try {
     if (!$dll) {throw 'eSpeak DLL not found after extraction'}
     $env:PHONEMIZER_ESPEAK_LIBRARY=$dll.FullName
     $env:PATH="$($dll.DirectoryName);$env:PATH"
+    if (!(Test-Path (Join-Path $Root '7kl.ico'))) {
+        Run $py @((Join-Path $Root 'packaging\make_icon.py'),(Join-Path $Root '7kl.ico'))
+    }
+    Copy-Item (Join-Path $Root '7kl.ico') $Stage
     # Lightweight smoke tests; no multi-gigabyte model download at build time.
     Push-Location (Join-Path $Stage 'upstream')
     try {

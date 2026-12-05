@@ -6,6 +6,57 @@ ROOT = Path(__file__).resolve().parent
 UP = ROOT / 'upstream'
 DATA = Path(os.environ.get('TOUCAN_DATA', str(Path.home() / 'ToucanDesktopData'))).resolve()
 
+def copy_file_on_privilege_error(create_link, source, destination, *args, **kwargs):
+    """Copy only a regular file if Windows denies symbolic-link creation."""
+    try:
+        return create_link(*args, **kwargs)
+    except OSError as exc:
+        if getattr(exc, 'winerror', None) != 1314:
+            raise
+        dest = Path(destination)
+        src = Path(source)
+        if not src.is_absolute():
+            src = dest.parent / src
+        if not src.is_file() or os.path.lexists(dest):
+            raise
+        import tempfile
+        fd, name = tempfile.mkstemp(prefix=dest.name+'.', suffix='.copy', dir=str(dest.parent))
+        os.close(fd)
+        try:
+            shutil.copy2(src, name)
+            if os.path.lexists(dest):
+                raise FileExistsError(str(dest))
+            os.rename(name, dest)
+        finally:
+            Path(name).unlink(missing_ok=True)
+
+
+def enable_windows_file_links():
+    """SpeechBrain's pathlib accessor can bypass os.symlink on Python 3.10."""
+    if getattr(Path.symlink_to, '_sevenkl_file_copy', False):
+        return
+    original_os = os.symlink
+    original_path = Path.symlink_to
+    def safe_os(source, destination, *args, **kwargs):
+        if kwargs.get('dir_fd') is not None or kwargs.get('target_is_directory', False) or (args and args[0]):
+            return original_os(source, destination, *args, **kwargs)
+        return copy_file_on_privilege_error(original_os, source, destination, source, destination, *args, **kwargs)
+    def safe_path(self, target, target_is_directory=False):
+        if target_is_directory:
+            return original_path(self, target, target_is_directory=target_is_directory)
+        return copy_file_on_privilege_error(original_path, target, self, self, target, target_is_directory=target_is_directory)
+    safe_path._sevenkl_file_copy = True
+    os.symlink = safe_os
+    Path.symlink_to = safe_path
+
+
+def cpu_only_install(root=ROOT):
+    marker = root / 'compute.txt'
+    if marker.is_file():
+        return marker.read_text(encoding='ascii').strip().lower() == 'cpu'
+    return os.name == 'nt' and root.name.lower() == '7kl-audiobook-tts-cpu'
+
+
 def setup():
     DATA.mkdir(parents=True, exist_ok=True)
     os.environ.setdefault('HF_HOME', str(DATA/'hf'))
@@ -19,17 +70,7 @@ def setup():
                 os.environ['PATH'] = str(dll.parent)+os.pathsep+os.environ['PATH']
                 if (dll.parent/'espeak-ng-data').exists(): os.environ.setdefault('ESPEAK_DATA_PATH',str(dll.parent))
                 break
-        # SpeechBrain 0.5 uses symlinks. Allow local file-copy fallback without admin.
-        original = os.symlink
-        def symlink(src,dst,*args,**kwargs):
-            try: return original(src,dst,*args,**kwargs)
-            except OSError as e:
-                if getattr(e,'winerror',None)!=1314: raise
-                source=Path(src)
-                if not source.is_absolute(): source=Path(dst).parent/source
-                if source.is_file(): shutil.copy2(source,dst)
-                else: raise
-        os.symlink=symlink
+        enable_windows_file_links()
     # Optional release model pack, installed by the user under DATA/ModelPack.
     # Only the allowlisted first-party files are used; other upstream downloads retain their behavior.
     import huggingface_hub
@@ -69,6 +110,9 @@ def run(j):
     if j.get('offline'):
         os.environ['HF_HUB_OFFLINE']='1'; os.environ['TRANSFORMERS_OFFLINE']='1'
     kind=j['kind']; device=j.get('device','cpu')
+    if cpu_only_install() and device.startswith('cuda'):
+        print('CPU edition: using CPU instead of requested CUDA.',flush=True)
+        j['device']=device='cpu'
     if kind.startswith('book_'):
         from audiobook import project_lock, create_project, connect, config_for, render, merge_book
         import contextlib

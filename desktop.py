@@ -3,9 +3,10 @@
 import os, sys, re, json, tempfile, shlex, subprocess
 from pathlib import Path
 from PyQt5.QtCore import QProcess, Qt, QUrl, QProcessEnvironment, QTimer
-from PyQt5.QtGui import QDesktopServices, QFont, QTextCursor
+from PyQt5.QtGui import QDesktopServices, QFont, QTextCursor, QIcon
 from PyQt5.QtWidgets import *
 from studio import Studio
+from worker import cpu_only_install
 ROOT=Path(__file__).resolve().parent; UP=ROOT/'upstream'
 DATA=Path(os.environ.get('TOUCAN_DATA',str(Path.home()/'ToucanDesktopData'))).resolve()
 DATA.mkdir(parents=True,exist_ok=True)
@@ -26,7 +27,7 @@ class Window(QMainWindow, Studio):
         self.data_dir=DATA;self.tab_ids={};self.langs=languages();self.process=None;self.jobfile=None;self.last=None;self.batch=[]
         main=QWidget();self.setCentralWidget(main);v=QVBoxLayout(main)
         top=QHBoxLayout(); title=QLabel('7KL Audiobook TTS');title.setFont(QFont('Segoe UI',20,QFont.Bold));top.addWidget(title);top.addStretch();top.addWidget(QLabel(f'{len(self.langs):,} language entries · local synthesis'))
-        v.addLayout(top); bar=QHBoxLayout();bar.addWidget(QLabel('Compute'));self.device=QComboBox();self.device.addItems(['cpu','cuda','cuda:0','cuda:1']);self.device.setEditable(True);bar.addWidget(self.device);bar.addWidget(QLabel('CPU threads (0 = auto)'));self.threads=QSpinBox();self.threads.setRange(0,128);self.threads.setValue(2);bar.addWidget(self.threads);self.offline=QCheckBox('Hugging Face offline mode');bar.addWidget(self.offline);bar.addStretch();v.addLayout(bar)
+        v.addLayout(top); bar=QHBoxLayout();bar.addWidget(QLabel('Compute'));self.device=QComboBox();self.device.addItems(['cpu'] if cpu_only_install() else ['cpu','cuda','cuda:0','cuda:1']);self.device.setEditable(not cpu_only_install());self.device.setToolTip('CPU edition — CUDA unavailable' if cpu_only_install() else 'Select CPU or compatible CUDA device');bar.addWidget(self.device);bar.addWidget(QLabel('CPU threads (0 = auto)'));self.threads=QSpinBox();self.threads.setRange(0,128);self.threads.setValue(2);bar.addWidget(self.threads);self.offline=QCheckBox('Hugging Face offline mode');bar.addWidget(self.offline);bar.addStretch();v.addLayout(bar)
         workspace=QHBoxLayout();self.navigation=QListWidget();self.navigation.setMaximumWidth(205);self.navigation.setMinimumWidth(160);workspace.addWidget(self.navigation);self.tabs=QTabWidget();self.tabs.tabBar().hide();workspace.addWidget(self.tabs,1);v.addLayout(workspace,4)
         self.audiobooks();self.build_studio();self.synthesis();self.clone();self.training();self.custom();self.score();self.zero();self.tools();self.tabs.setCurrentIndex(0);self.navigation.setCurrentRow(0);self.navigation.currentRowChanged.connect(self.tabs.setCurrentIndex);self.tabs.currentChanged.connect(self.navigation.setCurrentRow)
         row=QHBoxLayout();self.status=QLabel('Ready');row.addWidget(self.status,1);self.pause_btn=QPushButton('Pause after segment');self.pause_btn.setEnabled(False);self.pause_btn.clicked.connect(lambda:self.safe(self.pause_book));row.addWidget(self.pause_btn);self.stop=QPushButton('Cancel running job');self.stop.setEnabled(False);self.stop.clicked.connect(self.cancel);row.addWidget(self.stop);self.button(row,'Play last WAV',self.play);self.button(row,'Stop playback',self.stop_play);self.button(row,'Open last output',self.open_last);self.button(row,'Save log',self.save_log);v.addLayout(row)
@@ -281,6 +282,6 @@ class Window(QMainWindow, Studio):
         self.stop_play();event.accept()
 
 if __name__=='__main__':
-    app=QApplication(sys.argv);app.setStyle('Fusion');app.setFont(QFont('Segoe UI',10));app.setStyleSheet('QMainWindow {background:#f2f5f9;} QTabWidget::pane {border:1px solid #c5d1df;background:white;} QTabBar::tab {padding:10px 12px;background:#dce5ef;color:#17304b;} QTabBar::tab:selected {background:#173f67;color:white;} QPushButton {padding:7px 12px;border:1px solid #adbed0;border-radius:5px;background:#e6f1fb;color:#12395c;} QPushButton:hover {background:#cde5ff;} QPushButton:disabled {color:#8b98a5;background:#ebedf0;} QLineEdit,QPlainTextEdit,QComboBox,QSpinBox,QDoubleSpinBox,QTableWidget,QListWidget {background:white;border:1px solid #bccbd9;padding:4px;} QProgressBar {border:1px solid #bacbdd;border-radius:5px;text-align:center;} QProgressBar::chunk {background:#28836f;}')
+    app=QApplication(sys.argv);app.setWindowIcon(QIcon(str(ROOT/'7kl.svg')));app.setStyle('Fusion');app.setFont(QFont('Segoe UI',10));app.setStyleSheet('QMainWindow {background:#f2f5f9;} QTabWidget::pane {border:1px solid #c5d1df;background:white;} QTabBar::tab {padding:10px 12px;background:#dce5ef;color:#17304b;} QTabBar::tab:selected {background:#173f67;color:white;} QPushButton {padding:7px 12px;border:1px solid #adbed0;border-radius:5px;background:#e6f1fb;color:#12395c;} QPushButton:hover {background:#cde5ff;} QPushButton:disabled {color:#8b98a5;background:#ebedf0;} QLineEdit,QPlainTextEdit,QComboBox,QSpinBox,QDoubleSpinBox,QTableWidget,QListWidget {background:white;border:1px solid #bccbd9;padding:4px;} QProgressBar {border:1px solid #bacbdd;border-radius:5px;text-align:center;} QProgressBar::chunk {background:#28836f;}')
     try:w=Window();w.show();sys.exit(app.exec_())
     except Exception as e:QMessageBox.critical(None,'7KL Audiobook TTS',str(e));sys.exit(1)

@@ -28,7 +28,7 @@ commit=3cc2094d9c7123336eda7e299ac0bc90319ca9ff
 revision="$(cd "$source_dir" && { sha256sum ./*.py launch.sh; if [[ -f vendor/manifest.json ]]; then sha256sum vendor/manifest.json; fi; } | sha256sum | cut -c1-16)"
 app="$base/app-$revision"
 mkdir -p "$app"
-cp -f "$source_dir"/*.py "$source_dir"/LICENSE "$source_dir"/NOTICE.md "$source_dir"/THIRD_PARTY.md "$source_dir"/UPSTREAM-LICENSE.txt "$app/"
+cp -f "$source_dir"/*.py "$source_dir/7kl.svg" "$source_dir"/LICENSE "$source_dir"/NOTICE.md "$source_dir"/THIRD_PARTY.md "$source_dir"/UPSTREAM-LICENSE.txt "$app/"
 if [[ ! -x "$base/tools/uv" ]]; then
   t="$(mktemp -d)"
   curl --fail --location --retry 3 -o "$t/uv.tar.gz" https://github.com/astral-sh/uv/releases/download/0.8.22/uv-x86_64-unknown-linux-gnu.tar.gz
@@ -51,6 +51,7 @@ fi
 compute="${SEVENKL_COMPUTE:-cpu}"
 case "$compute" in cpu) index=https://download.pytorch.org/whl/cpu;; cuda) index=https://download.pytorch.org/whl/cu121;; *) echo 'SEVENKL_COMPUTE must be cpu or cuda'; exit 2;; esac
 if [[ -n "${FLATPAK_ID:-}" && "$compute" == cuda ]]; then echo 'Flatpak is CPU-only in this release'; exit 2; fi
+printf "%s\n" "$compute" > "$app/compute.txt"
 venv="$base/venv-$compute-$revision"
 if [[ ! -f "$venv/.ready" ]]; then
   echo "Preparing 7KL $compute Python environment (internet required)."

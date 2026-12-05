@@ -2,7 +2,7 @@
 [Setup]
 AppId=7KL.Audiobook.TTS.{#Compute}
 AppName={#AppName} ({#Compute})
-AppVersion=3.3.0
+AppVersion=3.3.1
 AppPublisher=7KL Audiobook TTS contributors
 DefaultDirName={localappdata}\Programs\7KL-Audiobook-TTS-{#Compute}
 DefaultGroupName=7KL Audiobook TTS ({#Compute})
@@ -14,16 +14,21 @@ OutputBaseFilename=7KL-Audiobook-TTS-{#Compute}-Online-Setup
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+SetupIconFile={#SourceRoot}\7kl.ico
 LicenseFile={#SourceRoot}\LICENSE
-UninstallDisplayIcon={app}\runtime\pythonw.exe
+UninstallDisplayIcon={app}\7kl.ico
+Uninstallable=yes
+CreateUninstallRegKey=yes
+UninstallDisplayName=7KL Audiobook TTS ({#Compute})
 CloseApplications=yes
 [Files]
 Source: "{#SourceRoot}\*"; DestDir: "{app}\bootstrap"; Flags: ignoreversion recursesubdirs createallsubdirs
 [Tasks]
 Name: desktopicon; Description: "Create a desktop shortcut"; Flags: unchecked
 [Icons]
-Name: "{group}\7KL Audiobook TTS"; Filename: "{app}\runtime\pythonw.exe"; Parameters: """{app}\desktop.py"""; WorkingDir: "{app}"
-Name: "{autodesktop}\7KL Audiobook TTS ({#Compute})"; Filename: "{app}\runtime\pythonw.exe"; Parameters: """{app}\desktop.py"""; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{group}\7KL Audiobook TTS"; Filename: "{app}\runtime\pythonw.exe"; Parameters: """{app}\desktop.py"""; WorkingDir: "{app}"; IconFilename: "{app}\7kl.ico"
+Name: "{autodesktop}\7KL Audiobook TTS ({#Compute})"; Filename: "{app}\runtime\pythonw.exe"; Parameters: """{app}\desktop.py"""; WorkingDir: "{app}"; IconFilename: "{app}\7kl.ico"; Tasks: desktopicon
+Name: "{group}\Uninstall 7KL Audiobook TTS"; Filename: "{uninstallexe}"
 [Run]
 Filename: "{app}\runtime\pythonw.exe"; Parameters: """{app}\desktop.py"""; WorkingDir: "{app}"; Description: "Launch 7KL Audiobook TTS"; Flags: postinstall nowait skipifsilent
 [UninstallDelete]
@@ -47,6 +52,9 @@ Type: files; Name: "{app}\THIRD_PARTY.md"
 Type: files; Name: "{app}\UPSTREAM-LICENSE.txt"
 Type: files; Name: "{app}\requirements-windows.txt"
 Type: files; Name: "{app}\dependencies.json"
+Type: files; Name: "{app}\7kl.ico"
+Type: files; Name: "{app}\7kl.svg"
+Type: files; Name: "{app}\compute.txt"
 [Code]
 procedure CurStepChanged(CurStep: TSetupStep);
 var

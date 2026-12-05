@@ -84,7 +84,7 @@
       "buildsystem": "simple",
       "build-commands": [
         "install -d /app/share/7kl-audiobook-tts /app/bin /app/share/applications /app/share/icons/hicolor/scalable/apps",
-        "cp *.py LICENSE NOTICE.md THIRD_PARTY.md UPSTREAM-LICENSE.txt README.md /app/share/7kl-audiobook-tts/; cp -a vendor /app/share/7kl-audiobook-tts/",
+        "cp *.py 7kl.svg LICENSE NOTICE.md THIRD_PARTY.md UPSTREAM-LICENSE.txt README.md /app/share/7kl-audiobook-tts/; cp -a vendor /app/share/7kl-audiobook-tts/",
         "install -m755 launch.sh /app/share/7kl-audiobook-tts/launch.sh",
         "ln -s /app/share/7kl-audiobook-tts/launch.sh /app/bin/7kl-audiobook-tts",
         "install -m644 io.github.img2vid.SevenKLAudiobookTTS.desktop /app/share/applications/",

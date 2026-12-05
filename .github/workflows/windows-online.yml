@@ -30,6 +30,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'git archive failed' }
           Expand-Archive -LiteralPath $zip -DestinationPath $src -Force
           $env:SEVENKL_CORE_PACK = Join-Path $env:RUNNER_TEMP '7kl-models\7KL-Toucan-Core-ModelPack.zip'
+          python packaging/make_icon.py "$src\7kl.ico"
+          if ($LASTEXITCODE -ne 0) { throw 'Icon generation failed' }
           python packaging/prepare_vendor.py "$src\vendor"
           if ($LASTEXITCODE -ne 0) { throw 'Vendor staging failed' }
           $dist = Join-Path $PWD 'dist'
@@ -117,7 +119,7 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh release upload "v3.3.0-${GITHUB_SHA:0:12}" release/* --clobber
+        run: gh release upload "v3.3.1-${GITHUB_SHA:0:12}" release/* --clobber
   publish-windows:
     needs: build
     runs-on: ubuntu-22.04
@@ -135,11 +137,11 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          tag="v3.3.0-${GITHUB_SHA:0:12}"
+          tag="v3.3.1-${GITHUB_SHA:0:12}"
           test -f release/7KL-Audiobook-TTS-CPU-Online-Setup.exe
           test -f release/7KL-Audiobook-TTS-CUDA-Online-Setup.exe
           if ! gh release view "$tag" >/dev/null 2>&1; then
-            gh release create "$tag" --target "$GITHUB_SHA" --title "7KL Audiobook TTS 3.3.0 (${GITHUB_SHA:0:12})" --prerelease --notes "Preview: Windows CPU/CUDA and Linux packages with bundled engine source and selected redistributable wheels; embedded core model pack. Each asset is below 2 GB. Remaining runtime dependencies and auxiliary models may require internet; optional model downloads are available inside the GUI. Package builds do not establish successful synthesis on every platform. Source and licensing information accompany the exact tagged revision."
+            gh release create "$tag" --target "$GITHUB_SHA" --title "7KL Audiobook TTS 3.3.1 (${GITHUB_SHA:0:12})" --prerelease --notes "Preview: Windows CPU/CUDA and Linux packages with bundled engine source and selected redistributable wheels; embedded core model pack. Each asset is below 2 GB. Remaining runtime dependencies and auxiliary models may require internet; optional model downloads are available inside the GUI. Package builds do not establish successful synthesis on every platform. Source and licensing information accompany the exact tagged revision."
           fi
           gh release upload "$tag" release/* --clobber
   publish-native:
@@ -155,7 +157,7 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh release upload "v3.3.0-${GITHUB_SHA:0:12}" release/* --clobber
+        run: gh release upload "v3.3.1-${GITHUB_SHA:0:12}" release/* --clobber
   publish-flatpak:
     needs: [publish-windows, linux-flatpak]
     runs-on: ubuntu-22.04
@@ -169,4 +171,4 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh release upload "v3.3.0-${GITHUB_SHA:0:12}" release/* --clobber
+        run: gh release upload "v3.3.1-${GITHUB_SHA:0:12}" release/* --clobber
