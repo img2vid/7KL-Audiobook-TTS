@@ -242,7 +242,8 @@ def pcm_blocks(c,folder,part,gap):
         if not row['frames'] or wav_frames(path)!=row['frames']:raise RuntimeError('Part contains missing/truncated segment; resume synthesis first')
         if cfg.get('engine') in ('piper','espeak'):
             from narration_quality import file_issue,quality_options
-            issue=file_issue(path,row['text'],quality_options(cfg)[0])
+            issue=file_issue(path,row['text'],quality_options(cfg)[0],check_artifacts=bool(cfg.get('verification_passes')))
+            if not issue and cfg.get('verification_passes') and not quality_proven(c,row['id'],path,row['text'],cfg):issue='Duplicate verification missing or stale'
             if issue:raise RuntimeError(f"Segment {row['id']} failed silence scan: {issue}. Resume to repair automatically.")
         if index and gap:yield gap
         with wave.open(str(path),'rb') as src:
@@ -320,7 +321,30 @@ def _invalidate_part(c,folder,part):
     c.execute('DELETE FROM exports WHERE part=?',(part,))
     for name in ('Audiobook.m4b','playlist.m3u8'):(Path(folder)/'audio'/name).unlink(missing_ok=True)
 
-def render(folder,synthesize,stop_after=0,pause_file=None,min_free=0,verify_audio=False):
+def ensure_quality_proof(c):
+    c.execute('CREATE TABLE IF NOT EXISTS quality_proof (id INTEGER PRIMARY KEY, signature TEXT NOT NULL, sha256 TEXT NOT NULL)')
+    c.commit()
+
+def quality_signature(cfg,text):
+    from narration_quality import QUALITY_REVISION,quality_options,verification_passes
+    settings={k:cfg.get(k) for k in ('engine','piper_voice','model','lang','speaker','duration','chunk','target','language_mode','g2p_hint','lexicon','lexicon_sha256','espeak_backup')}
+    settings.update(revision=QUALITY_REVISION,quality=quality_options(cfg),passes=verification_passes(cfg),text=text)
+    return hashlib.sha256(json.dumps(settings,sort_keys=True,ensure_ascii=False).encode('utf-8')).hexdigest()
+
+def file_digest(path):
+    h=hashlib.sha256()
+    with Path(path).open('rb') as f:
+        for block in iter(lambda:f.read(131072),b''):h.update(block)
+    return h.hexdigest()
+
+def quality_proven(c,i,path,text,cfg):
+    if not c.execute("SELECT 1 FROM sqlite_master WHERE name='quality_proof'").fetchone():return False
+    row=c.execute('SELECT signature,sha256 FROM quality_proof WHERE id=?',(i,)).fetchone()
+    if not row or row[0]!=quality_signature(cfg,text):return False
+    try:return row[1]==file_digest(path)
+    except OSError:return False
+
+def render(folder,synthesize,stop_after=0,pause_file=None,min_free=0,verify_audio=False,consensus_verified=False):
     """Validate every existing and new WAV, regenerate only failed segments.
     Production worker enables verify_audio. Tests and external PCM generators can opt in.
     """
@@ -332,6 +356,7 @@ def render(folder,synthesize,stop_after=0,pause_file=None,min_free=0,verify_audi
         if verify_audio:
             from production import ensure
             ensure(c)
+        if consensus_verified:ensure_quality_proof(c)
         def paused():
             if pause_file and Path(pause_file).exists():print('Paused at segment boundary. Resume to continue.',flush=True);return True
             if stop_after and fresh>=stop_after:print('Session segment limit reached. Resume to continue.',flush=True);return True
@@ -341,6 +366,7 @@ def render(folder,synthesize,stop_after=0,pause_file=None,min_free=0,verify_audi
             path.unlink(missing_ok=True)
             c.execute('UPDATE chunks SET frames=NULL WHERE id=?',(i,))
             if verify_audio:c.execute('DELETE FROM review WHERE id=?',(i,))
+            if consensus_verified:c.execute('DELETE FROM quality_proof WHERE id=?',(i,))
             _invalidate_part(c,folder,part);c.commit()
         def repair(row,part):
             nonlocal fresh
@@ -348,12 +374,13 @@ def render(folder,synthesize,stop_after=0,pause_file=None,min_free=0,verify_audi
             issue=None
             if not n:issue='Missing or invalid WAV'
             elif row['frames'] is not None and n!=row['frames']:issue='Frame count mismatch'
-            elif verify_audio:issue=file_issue(path,row['text'],limit)
+            elif verify_audio:issue=file_issue(path,row['text'],limit,check_artifacts=consensus_verified)
+            if not issue and consensus_verified and not quality_proven(c,i,path,row['text'],cfg):issue='No matching duplicate-verification record; re-rendering'
             if issue:
+                if paused():return False
                 if path.exists() or row['frames'] is not None:
                     print(f'Auto-repair segment {i}: {issue}',flush=True)
                     discard(i,part,path)
-                if paused():return False
                 print(f'Synthesizing segment {i}/{total} (part {part})',flush=True)
                 # Phrase-level retry occurs in the engine. Repeat the whole segment
                 # if the saved waveform still fails, including quantization damage.
@@ -361,7 +388,7 @@ def render(folder,synthesize,stop_after=0,pause_file=None,min_free=0,verify_audi
                     if pause_file and Path(pause_file).exists():print('Paused before retry; segment pending.',flush=True);return False
                     try:
                         n=write_segment(path,synthesize(row['text'],i))
-                        issue=file_issue(path,row['text'],limit) if verify_audio else None
+                        issue=file_issue(path,row['text'],limit,check_artifacts=consensus_verified) if verify_audio else None
                         if issue:raise SpeechQualityError(issue)
                     except SpeechQualityError as exc:
                         discard(i,part,path)
@@ -374,7 +401,9 @@ def render(folder,synthesize,stop_after=0,pause_file=None,min_free=0,verify_audi
                     break
                 else:raise SpeechQualityError(f'Segment {i} remains pending after quality retries. Resume to retry; no incomplete audio exported.') from last
                 _invalidate_part(c,folder,part)
-                c.execute('UPDATE chunks SET frames=? WHERE id=?',(n,i));c.commit()
+                c.execute('UPDATE chunks SET frames=? WHERE id=?',(n,i))
+                if consensus_verified:c.execute('INSERT OR REPLACE INTO quality_proof VALUES(?,?,?)',(i,quality_signature(cfg,row['text']),file_digest(path)))
+                c.commit()
             elif n!=row['frames']:
                 _invalidate_part(c,folder,part)
                 c.execute('UPDATE chunks SET frames=? WHERE id=?',(n,i));c.commit()

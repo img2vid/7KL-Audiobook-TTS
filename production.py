@@ -39,6 +39,8 @@ def invalidate(c,folder,ids):
         if not r:raise ValueError('Unknown segment')
         parts.add(r[0]);a.segment_path(folder,i).unlink(missing_ok=True)
         c.execute('UPDATE chunks SET frames=NULL WHERE id=?',(i,));c.execute('DELETE FROM review WHERE id=?',(i,))
+    if c.execute("SELECT 1 FROM sqlite_master WHERE name='quality_proof'").fetchone():
+        c.executemany('DELETE FROM quality_proof WHERE id=?',[(i,) for i in ids])
     invalidate_exports(c,folder,parts)
 
 def invalidate_exports(c,folder,parts=None):
@@ -176,7 +178,7 @@ def summary(folder):
 
 def change_voice(folder,settings):
     """Explicit migration; never mix previous neural audio with new voice."""
-    allowed={'engine','piper_voice','model','lang','speaker','duration','chunk','gap','target','language_mode','g2p_hint','lexicon','lexicon_sha256','espeak_backup','silence_limit','quality_retries'}
+    allowed={'engine','piper_voice','model','lang','speaker','duration','chunk','gap','target','language_mode','g2p_hint','lexicon','lexicon_sha256','espeak_backup','silence_limit','quality_retries','verification_passes'}
     if settings.get('engine') not in ('piper','espeak'):raise ValueError('Invalid engine')
     with a.project_lock(folder),contextlib.closing(a.connect(folder)) as c:
         ensure(c);cfg=a.config_for(c)
@@ -184,6 +186,7 @@ def change_voice(folder,settings):
         for row in c.execute('SELECT id FROM chunks'):
             a.segment_path(folder,row[0]).unlink(missing_ok=True)
         c.execute('UPDATE chunks SET frames=NULL');c.execute('DELETE FROM review')
+        if c.execute("SELECT 1 FROM sqlite_master WHERE name='quality_proof'").fetchone():c.execute('DELETE FROM quality_proof')
         invalidate_exports(c,folder)
         c.execute("UPDATE meta SET value=? WHERE key='config'",(json.dumps(cfg,ensure_ascii=False),));c.commit()
 
