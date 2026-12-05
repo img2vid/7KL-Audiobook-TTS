@@ -3,7 +3,6 @@
 Quality heuristics catch silence/truncation, not linguistic correctness.
 """
 import re, unicodedata, math
-import numpy as np
 
 class SpeechQualityError(ValueError):
     pass
@@ -59,6 +58,7 @@ def spoken_text(text):
     return re.sub(r'\s+',' ',unicodedata.normalize('NFC',text).translate(_PUNCT)).strip()
 
 def sound_stats(samples,rate=24000):
+    import numpy as np
     a=np.asarray(samples,dtype=np.float32).reshape(-1)
     if not a.size or not np.isfinite(a).all():raise SpeechQualityError('Empty or non-finite waveform')
     step=max(1,round(rate*.02))
@@ -77,6 +77,7 @@ def sound_stats(samples,rate=24000):
     return {'first':first*step,'last':min(len(a),(last+1)*step),'active_seconds':len(active)*step/rate,'internal_gap':longest*step/rate,'seconds':len(a)/rate,'leading':first*step/rate,'trailing':max(0,len(a)-(last+1)*step)/rate,'peak':float(np.max(np.abs(a)))}
 
 def checked_speech(samples,text,rate=24000,trim=True):
+    import numpy as np
     a=np.asarray(samples,dtype=np.float32).reshape(-1)
     if not has_speech(text):
         # Explicit short punctuation-only pause, never accidentally invoke an empty model.
@@ -105,6 +106,7 @@ def render_checked(text,render,fallback=None,depth=0):
     """Render and validate each phrase; retry smaller phrases, then explicit fallback.
     Every returned piece corresponds to all its original non-whitespace text.
     """
+    import numpy as np
     if not has_speech(text):return np.zeros(2400,dtype=np.float32)
     try:return checked_speech(render(text),text)
     except (SpeechQualityError,ValueError,RuntimeError) as exc:

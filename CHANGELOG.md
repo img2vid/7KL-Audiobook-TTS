@@ -1,5 +1,12 @@
 # 3.0.0 — 7KL Audiobook TTS
 
+## 4.2.0
+- Preserve every extracted non-whitespace character and record source/script integrity.
+- Render short clauses with signal checks and bounded retries; optional matching eSpeak backup.
+- Scan and repair suspect audio, verify source text, reject corrupt/truncated encoded output.
+- Stream PCM exports and M4B merge to reduce temporary storage.
+- Regression tests for the Moby-Dick opening passage and audio repair.
+
 ## 4.1.0
 - Restore 7,988 ISO language entries, including all 7,225 original Toucan entries.
 - Native, hybrid, experimental Transphone and custom IPA pronunciation modes.

@@ -90,7 +90,7 @@ try {
     $env:QT_QPA_PLATFORM='offscreen'
     Push-Location $Stage
     try {
-        Run $py @('-m','unittest','test_worker','test_audiobook','test_production','test_wide_languages')
+        Run $py @('-m','unittest','test_worker','test_audiobook','test_production','test_wide_languages','test_narration_quality')
         Run $py @('-c',"from PyQt5.QtWidgets import QApplication;from desktop import Window;app=QApplication([]);w=Window();assert len(w.langs)>10;import importlib.util;assert importlib.util.find_spec('torch') is None")
     } finally { Pop-Location }
     Remove-Item Env:QT_QPA_PLATFORM -ErrorAction SilentlyContinue

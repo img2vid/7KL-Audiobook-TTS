@@ -13,7 +13,7 @@
 | Fedora | .rpm |
 | Other Linux | .AppImage or .flatpak |
 
-Choose the **4.1.0 Piper CPU** preview. The older Toucan/CUDA releases are historical versions. No GPU, Vulkan, CUDA, PyTorch or neural training is required in 4.0.
+Choose the **4.2.0 Piper CPU** preview. The older Toucan/CUDA releases are historical versions. No GPU, Vulkan, CUDA, PyTorch or neural training is required in 4.0.
 
 ## Make an audiobook
 
@@ -55,3 +55,16 @@ Uninstall Windows through Settings → Apps → Installed apps. Existing audiobo
 ## License
 
 GPL-3.0-only wrapper; Piper GPL-3.0-or-later; ONNX Runtime MIT; eSpeak NG GPL-3.0-or-later. Original notices and Piper/eSpeak source archives accompany the bundled components; ONNX Runtime's exact source revision is linked. See [NOTICE](NOTICE.md), [third-party terms](THIRD_PARTY.md), [historical engine attribution](docs/NEURAL-EDITION-HISTORY.md) and [issues](https://github.com/img2vid/7KL-Audiobook-TTS/issues). This is a preview, not a guarantee of hardware compatibility or a complete third-party legal audit.
+
+## Fix missing words or long silent gaps
+
+Version 4.2 adds clause-level synthesis, checks for empty and unusually short speech, retries smaller phrases and trims excessive leading/trailing silence. Native eSpeak backup is optional; enable it in Speech & batch if you accept a change in voice on failed phrases. An unrecoverable phrase stops the job instead of silently skipping it. These are conservative waveform checks, not speech recognition or a guarantee that every spoken word is correct.
+
+For an existing project:
+1. Back up the database/project. Open the original project.
+2. In Quality & backup, use **Verify imported script against original book** to compare non-whitespace source characters to the stored narration text. Empty PDF pages or deliberate edits may need manual attention.
+3. Use **Generate integrity / text quality report** to review suspect WAVs, missing audio or corrupt exports.
+4. Use **Repair suspicious audio (then Resume)** to mark suspect segments pending and regenerate only those. The script is retained. For a known omitted word that the waveform checks cannot detect, reset that segment in Script editor, or use **Change voice / regenerate project** to redo the entire book.
+5. Resume and check a short sample. The export now streams ordered original audio into the encoder and verifies decoded duration; M4B merges encode original segments once.
+
+The exact opening paragraph of *Moby-Dick* by Herman Melville is included as a public-domain regression fixture. The checks cannot verify spoken words or guarantee flawless pronunciation, especially with experimental extended languages.
