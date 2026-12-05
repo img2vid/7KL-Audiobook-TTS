@@ -1,4 +1,10 @@
 # 3.0.0 — 7KL Audiobook TTS
+
+## 4.1.0
+- Restore 7,988 ISO language entries, including all 7,225 original Toucan entries.
+- Native, hybrid, experimental Transphone and custom IPA pronunciation modes.
+- Optional original Transphone model download and CPU-only NumPy inference; no PyTorch or GPU.
+- Related language selection, custom pronunciation rules, explicit approximation warnings and additional tests.
 - Independent rebrand; retain upstream authors and license, wrapper GPL-3.0-only.
 - Audiobook-first workspace with library, paginated script editor, publishing, quality and backup panels.
 - Edit individual segments, regenerate selected audio, search/filter, review status/notes, bulk literal/regex replacement with preview.
