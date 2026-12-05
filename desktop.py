@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Windows desktop front end; no model is loaded on the UI thread."""
+"""Windows and Linux desktop front end; no model is loaded on the UI thread."""
 import os, sys, re, json, tempfile, shlex, subprocess
 from pathlib import Path
 from PyQt5.QtCore import QProcess, Qt, QUrl, QProcessEnvironment, QTimer
@@ -250,10 +250,18 @@ class Window(QMainWindow, Studio):
         if Path(self.last).suffix.lower()!='.wav':QDesktopServices.openUrl(QUrl.fromLocalFile(self.last));return
         if os.name=='nt':
             import winsound;winsound.PlaySound(self.last,winsound.SND_FILENAME|winsound.SND_ASYNC)
-        else:QDesktopServices.openUrl(QUrl.fromLocalFile(self.last))
+        else:
+            self.stop_play()
+            self.playback=QProcess(self)
+            self.playback.setProcessChannelMode(QProcess.MergedChannels)
+            self.playback.readyReadStandardOutput.connect(lambda:self.log.appendPlainText(bytes(self.playback.readAllStandardOutput()).decode('utf-8','replace')) if self.playback else None)
+            script='import sys,soundfile as sf,sounddevice as sd; f=sf.SoundFile(sys.argv[1]); s=sd.OutputStream(samplerate=f.samplerate,channels=f.channels,dtype="float32"); s.start(); __import__("collections").deque((s.write(b) for b in f.blocks(blocksize=4096,dtype="float32",always_2d=True)),maxlen=0); s.stop(); s.close(); f.close()'
+            self.playback.start(sys.executable,['-c',script,self.last])
     def stop_play(self):
         if os.name=='nt':
             import winsound;winsound.PlaySound(None,0)
+        elif getattr(self,'playback',None):
+            self.playback.kill();self.playback.waitForFinished(1000);self.playback.deleteLater();self.playback=None
     def open_last(self):
         if not self.last:raise ValueError('No completed WAV yet')
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(self.last).parent)))

@@ -1,4 +1,4 @@
-name: Windows online installers
+name: Cross-platform release packages
 on:
   push:
     branches: [main]
@@ -43,3 +43,79 @@ jobs:
           path: dist/*
           if-no-files-found: error
           retention-days: 30
+
+  linux-native:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y rpm
+      - run: bash -n linux/launch.sh linux/build-native.sh linux/build-flatpak.sh && bash linux/build-native.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Linux-native-packages
+          path: dist-linux/*
+          if-no-files-found: error
+  linux-flatpak:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y flatpak flatpak-builder
+      - run: bash linux/build-flatpak.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Linux-flatpak-package
+          path: dist-flatpak/*
+          if-no-files-found: error
+  publish-windows:
+    needs: build
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: 7KL-Audiobook-TTS-*-Online-Setup
+          merge-multiple: true
+          path: release
+      - name: Publish Windows setup files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="v3.1.0-${GITHUB_SHA:0:12}"
+          test -f release/7KL-Audiobook-TTS-CPU-Online-Setup.exe
+          test -f release/7KL-Audiobook-TTS-CUDA-Online-Setup.exe
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" --target "$GITHUB_SHA" --title "7KL Audiobook TTS 3.1.0 (${GITHUB_SHA:0:12})" --prerelease --notes "Preview: Windows CPU/CUDA and Linux online-runtime packages. Internet required for first setup; models download separately. Package builds do not establish successful synthesis on every platform. Source and licensing information accompany the exact tagged revision."
+          fi
+          gh release upload "$tag" release/* --clobber
+  publish-native:
+    needs: [publish-windows, linux-native]
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Linux-native-packages
+          path: release
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release upload "v3.1.0-${GITHUB_SHA:0:12}" release/* --clobber
+  publish-flatpak:
+    needs: [publish-windows, linux-flatpak]
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Linux-flatpak-package
+          path: release
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release upload "v3.1.0-${GITHUB_SHA:0:12}" release/* --clobber

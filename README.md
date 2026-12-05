@@ -1,6 +1,6 @@
 # 7KL Audiobook TTS
 
-An independent, locally running Windows audiobook production studio based on the IMS-Toucan multilingual text-to-speech engine. The catalog exposes over 7,000 upstream ISO 639-3 language entries; not all are equally trained or equally accurate. No cloud TTS subscription is required. Models are fetched on first use.
+An independent, locally running Windows and Linux audiobook production studio based on the IMS-Toucan multilingual text-to-speech engine. The catalog exposes over 7,000 upstream ISO 639-3 language entries; not all are equally trained or equally accurate. No cloud TTS subscription is required. Models are fetched on first use.
 
 ## Get started (Windows 10/11 x64)
 
@@ -41,8 +41,19 @@ Exact prosody cloning, IPA/phoneme conversion, single/batch WAV synthesis, upstr
 
 ## GitHub distribution
 
-Create a GitHub repository named `7KL-Audiobook-TTS` and commit the contents of this source folder (including `.github`, `.gitignore`, `LICENSE`, `NOTICE.md`, `UPSTREAM-LICENSE.txt`, `THIRD_PARTY.md`). Do not commit .build-cache, stage, dist, model weights, project data, reference recordings or audiobook files. Source CI runs lightweight tests. The Windows online installer workflow automatically builds CPU and CUDA single-EXE download installers on pushes to main and version tags, and on manual runs. Download the artifact from the Actions run and extract the EXE. The online installer fetches dependencies, prepares a private runtime, and checks it on the target PC; internet and substantial disk space are required. It does not contain the third-party runtime or model weights. The separate manually triggered full Windows workflow validates the bundled installer build and uploads only logs. No automatic GitHub Release publication is configured. See THIRD_PARTY.md before distributing an installer: third-party wheel/binary redistribution obligations must be reviewed and satisfied. See NOTICE.md for original author credit and the pinned revision. The wrapper uses GPL-3.0-only; IMS-Toucan retains Apache-2.0.
+Create a GitHub repository named `7KL-Audiobook-TTS` and commit the contents of this source folder (including `.github`, `.gitignore`, `LICENSE`, `NOTICE.md`, `UPSTREAM-LICENSE.txt`, `THIRD_PARTY.md`). Do not commit .build-cache, stage, dist, model weights, project data, reference recordings or audiobook files. Source CI runs lightweight tests. The Windows online installer workflow automatically builds CPU and CUDA single-EXE download installers on pushes to main and version tags, and on manual runs. Download the artifact from the Actions run and extract the EXE. The online installer fetches dependencies, prepares a private runtime, and checks it on the target PC; internet and substantial disk space are required. It does not contain the third-party runtime or model weights. The separate manually triggered full Windows workflow validates the bundled installer build and uploads only logs. The cross-platform workflow publishes the two Windows online EXEs and Linux packages to a per-commit preview release, with checksums and relevant source archives. The fully bundled Windows installer is still not automatically published. See THIRD_PARTY.md before distributing an installer: third-party wheel/binary redistribution obligations must be reviewed and satisfied. See NOTICE.md for original author credit and the pinned revision. The wrapper uses GPL-3.0-only; IMS-Toucan retains Apache-2.0.
 
 ## Testing
 
 Run `python -m unittest test_worker test_audiobook test_production` (numpy and imageio-ffmpeg required). 19 unit tests passed with synthetic audio in Linux, including large book import, interruption recovery, targeted edits, pause, format export, subtitle transcripts, backup, quality checks and EPUB/DOCX/FB2/SRT extraction. Python compilation passes. The builder includes Windows smoke checks; the Windows build, GUI runtime, actual IMS-Toucan inference, and all language outputs are not verified here. No precompiled installer is included.
+
+## Linux (x86-64 preview)
+
+Download packages from GitHub Releases. These are online-runtime packages, not offline all-in-one distributions. The first launch downloads the pinned upstream engine, private Python 3.10, CPU PyTorch and dependencies, then checks imports. The models download separately. Data and logs live in `~/.local/share/7kl-audiobook-tts` (Flatpak: its XDG app data directory). Do not run the launcher as root.
+
+- Debian/Ubuntu: `sudo apt install ./7kl-audiobook-tts_3.1.0_amd64.deb`
+- Fedora: `sudo dnf install ./7kl-audiobook-tts-3.1.0-1.x86_64.rpm`
+- AppImage: `chmod +x 7KL-Audiobook-TTS-3.1.0-x86_64.AppImage` then run it in a terminal. Install host eSpeak NG, PortAudio, libsndfile, FFmpeg, curl, unzip, and Qt XCB/OpenGL dependencies first (see linux/build-native.sh package dependency list). If FUSE is unavailable, set APPIMAGE_EXTRACT_AND_RUN=1.
+- Flatpak: add Flathub if missing, install `org.freedesktop.Platform//25.08`, then `flatpak install --user ./7KL-Audiobook-TTS-3.1.0-x86_64.flatpak` and `flatpak run io.github.img2vid.SevenKLAudiobookTTS`. It uses network, home access for book files, display and sound. First launch may take substantial time; inspect `~/.var/app/io.github.img2vid.SevenKLAudiobookTTS/data/7kl-audiobook-tts/setup.log` if necessary.
+
+Native Linux defaults to CPU; advanced users with a compatible NVIDIA driver may launch with `SEVENKL_COMPUTE=cuda 7kl-audiobook-tts` (untested). Select the compute device in the GUI accordingly. Flatpak defaults to CPU and does not support CUDA in this release. Linux package creation does not verify installation or actual model synthesis. Initial Linux support is experimental.

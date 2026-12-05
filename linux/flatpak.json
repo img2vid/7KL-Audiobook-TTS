@@ -1,0 +1,74 @@
+{
+  "app-id": "io.github.img2vid.SevenKLAudiobookTTS",
+  "runtime": "org.freedesktop.Platform",
+  "runtime-version": "25.08",
+  "sdk": "org.freedesktop.Sdk",
+  "command": "7kl-audiobook-tts",
+  "finish-args": [
+    "--share=network",
+    "--share=ipc",
+    "--socket=x11",
+    "--socket=wayland",
+    "--socket=pulseaudio",
+    "--device=dri",
+    "--filesystem=home"
+  ],
+  "modules": [
+    {
+      "name": "espeak-ng",
+      "buildsystem": "cmake-ninja",
+      "config-opts": [
+        "-DBUILD_SHARED_LIBS=ON",
+        "-DBUILD_TESTING=OFF",
+        "-DUSE_LIBPCAUDIO=OFF",
+        "-DUSE_LIBSONIC=OFF",
+        "-DUSE_MBROLA=OFF",
+        "-DCMAKE_INSTALL_LIBDIR=lib"
+      ],
+      "sources": [
+        {
+          "type": "archive",
+          "path": "espeak-ng-1.52.0-source.tar.gz",
+          "sha256": "ESPEAK_HASH"
+        }
+      ]
+    },
+    {
+      "name": "portaudio",
+      "buildsystem": "cmake-ninja",
+      "config-opts": [
+        "-DPA_BUILD_STATIC=OFF",
+        "-DPA_BUILD_SHARED=ON",
+        "-DPA_BUILD_TESTS=OFF",
+        "-DPA_BUILD_EXAMPLES=OFF",
+        "-DPA_USE_JACK=OFF",
+        "-DCMAKE_INSTALL_LIBDIR=lib"
+      ],
+      "sources": [
+        {
+          "type": "archive",
+          "path": "portaudio-19.7.0-source.tar.gz",
+          "sha256": "PORTAUDIO_HASH"
+        }
+      ]
+    },
+    {
+      "name": "7kl",
+      "buildsystem": "simple",
+      "build-commands": [
+        "install -d /app/share/7kl-audiobook-tts /app/bin /app/share/applications /app/share/icons/hicolor/scalable/apps",
+        "cp *.py LICENSE NOTICE.md THIRD_PARTY.md UPSTREAM-LICENSE.txt README.md /app/share/7kl-audiobook-tts/",
+        "install -m755 launch.sh /app/share/7kl-audiobook-tts/launch.sh",
+        "ln -s /app/share/7kl-audiobook-tts/launch.sh /app/bin/7kl-audiobook-tts",
+        "install -m644 io.github.img2vid.SevenKLAudiobookTTS.desktop /app/share/applications/",
+        "install -m644 io.github.img2vid.SevenKLAudiobookTTS.svg /app/share/icons/hicolor/scalable/apps/"
+      ],
+      "sources": [
+        {
+          "type": "dir",
+          "path": "app-source"
+        }
+      ]
+    }
+  ]
+}

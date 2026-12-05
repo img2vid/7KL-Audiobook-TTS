@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=7KL Audiobook TTS
+Comment=Multilingual audiobook production studio
+Exec=7kl-audiobook-tts
+Icon=io.github.img2vid.SevenKLAudiobookTTS
+Terminal=true
+Categories=AudioVideo;Audio;Utility;
