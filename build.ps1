@@ -24,26 +24,14 @@ function Download([string]$Url,[string]$File) {
 try {
     if (![Environment]::Is64BitOperatingSystem -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64') { throw 'This builder targets Windows x64. Run 64-bit Windows PowerShell on an x64 PC.' }
     $drive=(Get-Item $Root).PSDrive
-    if ($drive.Free -lt 12GB) { Write-Warning 'Less than 12 GB free. CUDA builds or large temporary files may need much more.' }
+    if ($drive.Free -lt 2GB) { Write-Warning 'Less than 2 GB free. Installation may require more space.' }
     if (Test-Path $Stage) { Remove-Item -Recurse -Force $Stage }
     New-Item -ItemType Directory -Force $Stage | Out-Null
-    # Retrieve exact audited upstream source rather than a moving branch.
-    $zip=Join-Path $Cache "upstream-$Commit.zip"
-    $bundled=Join-Path $Root "vendor\IMS-Toucan-$Commit.tar.gz"
-    if ((Test-Path $bundled) -and !(Test-Path (Join-Path $Cache "source-$Commit\IMS-Toucan-$Commit\README.md"))) {
-        New-Item -ItemType Directory -Force (Join-Path $Cache "source-$Commit") | Out-Null
-        Run 'tar.exe' @('-xzf',$bundled,'-C',(Join-Path $Cache "source-$Commit"))
+    Copy-Item (Join-Path $Root '*.py'),(Join-Path $Root 'README.md'),(Join-Path $Root 'LICENSE'),(Join-Path $Root 'NOTICE.md'),(Join-Path $Root 'THIRD_PARTY.md'),(Join-Path $Root 'UPSTREAM-LICENSE.txt'),(Join-Path $Root 'requirements-cpu.txt') $Stage
+    if (!(Test-Path (Join-Path $Root 'vendor\voices'))) {
+        throw 'Bundled voice missing. Use the GitHub release installer or run packaging/prepare_vendor.py first.'
     }
-    if (!(Test-Path (Join-Path $Cache "source-$Commit\IMS-Toucan-$Commit\README.md"))) { Download "https://codeload.github.com/DigitalPhonetics/IMS-Toucan/zip/$Commit" $zip }
-    $extract=Join-Path $Cache "source-$Commit"
-    if (!(Test-Path (Join-Path $extract "IMS-Toucan-$Commit\README.md"))) { Expand-Archive -LiteralPath $zip -DestinationPath $extract -Force }
-    Copy-Item -Recurse (Join-Path $extract "IMS-Toucan-$Commit") (Join-Path $Stage 'upstream')
-    Copy-Item (Join-Path $Root 'desktop.py'),(Join-Path $Root 'worker.py'),(Join-Path $Root 'audiobook.py'),(Join-Path $Root 'test_audiobook.py'),(Join-Path $Root 'test_worker.py'),(Join-Path $Root 'README.md'),(Join-Path $Root 'production.py'),(Join-Path $Root 'studio.py'),(Join-Path $Root 'test_production.py'),(Join-Path $Root 'LICENSE'),(Join-Path $Root 'NOTICE.md'),(Join-Path $Root 'THIRD_PARTY.md'),(Join-Path $Root 'UPSTREAM-LICENSE.txt') $Stage
-    $core=Join-Path $Root 'vendor\core-models.zip'
-    if (Test-Path $core) {
-        Write-Host 'Extracting bundled core speech models (no model download)'
-        Expand-Archive -LiteralPath $core -DestinationPath $Stage -Force
-    }
+    Copy-Item -Recurse (Join-Path $Root 'vendor\voices') $Stage
     Copy-Item (Join-Path $Root '7kl.svg') $Stage
     Set-Content -Encoding ASCII (Join-Path $Stage 'compute.txt') $Compute
     # uv provides a relocatable managed CPython with pip-compatible wheel installation.
@@ -75,21 +63,12 @@ try {
     if (!(Test-Path $py)) { throw 'Managed Python layout unexpected' }
     # The stage runtime is a disposable private COPY, not the uv-managed original.
     # Explicit opt-in applies only to the two install commands targeting $py.
-    $index=if($Compute -eq 'CUDA'){'https://download.pytorch.org/whl/cu121'}else{'https://download.pytorch.org/whl/cpu'}
     $links=Join-Path $Root 'vendor\wheels'
-    $wheelArgs=@()
-    if (Test-Path $links) { $wheelArgs=@('--find-links',$links) }
-    Run $uv (@('pip','install','--break-system-packages','--python',$py,'torch==2.4.0','torchaudio==2.4.0','--index-url',$index) + $wheelArgs)
-    # Upstream pins conflict: Gradio 5.23.2 needs a newer HF Hub; older datasets needs PyArrow's legacy extension API.
-    $req=Join-Path $Stage 'requirements-windows.txt'
-    $lines=Get-Content (Join-Path $Stage 'upstream\requirements.txt') | Where-Object {$_ -notmatch '^(torch|torchaudio|huggingface-hub)[~=<>!]'}
-    $lines += @('huggingface-hub==0.30.2','pyarrow==14.0.2','fsspec==2024.12.0','setuptools<81','pypdf==5.9.0','imageio-ffmpeg==0.6.0')
-    Set-Content -Encoding ASCII $req $lines
-    Run $uv (@('pip','install','--break-system-packages','--python',$py,'-r',$req) + $wheelArgs)
-    if (Test-Path (Join-Path $Root 'vendor\licenses')) {
-        Copy-Item -Recurse (Join-Path $Root 'vendor\licenses') (Join-Path $Stage 'ThirdPartyLicenses')
-        Copy-Item (Join-Path $Root 'vendor\manifest.json'),(Join-Path $Root 'vendor\not-bundled.json') $Stage
-    }
+    $wheels=@(Get-ChildItem -LiteralPath $links -Filter '*.whl' | ForEach-Object {$_.FullName})
+    Run $uv (@('pip','install','--break-system-packages','--python',$py,'--no-deps','--no-index') + $wheels)
+    Run $uv @('pip','install','--break-system-packages','--python',$py,'--find-links',$links,'-r',(Join-Path $Stage 'requirements-cpu.txt'))
+    Copy-Item -Recurse (Join-Path $Root 'vendor\licenses') (Join-Path $Stage 'ThirdPartyLicenses')
+    Copy-Item (Join-Path $Root 'vendor\manifest.json') $Stage
     Run $uv @('pip','check','--python',$py)
     # Official 1.52.0 x64 asset uses a generic filename. SHA256 from Microsoft winget manifest.
     $msi=Join-Path $Cache 'espeak-ng-1.52.0-x64.msi'
@@ -108,18 +87,13 @@ try {
         Run $py @((Join-Path $Root 'packaging\make_icon.py'),(Join-Path $Root '7kl.ico'))
     }
     Copy-Item (Join-Path $Root '7kl.ico') $Stage
-    # Lightweight smoke tests; no multi-gigabyte model download at build time.
-    Push-Location (Join-Path $Stage 'upstream')
-    try {
-        Run $py @('-c','import torch, torchaudio, soundfile, PyQt5.QtWidgets, speechbrain, gradio, transphone; from phonemizer.backend import EspeakBackend; assert EspeakBackend.is_available(); print(torch.__version__); from InferenceInterfaces.ToucanTTSInterface import ToucanTTSInterface; from InferenceInterfaces.ControllableInterface import ControllableInterface')
-    } finally {Pop-Location}
-    Run $py @('-m','py_compile',(Join-Path $Stage 'desktop.py'),(Join-Path $Stage 'worker.py'),(Join-Path $Stage 'audiobook.py'))
     $env:QT_QPA_PLATFORM='offscreen'
     Push-Location $Stage
-    try { Run $py @('-c',"from desktop import languages;from PyQt5.QtWidgets import QApplication;from desktop import Window;app=QApplication([]);w=Window();assert len(languages())>7000;import pypdf,imageio_ffmpeg; print('GUI smoke test:',len(languages()),'languages');print(imageio_ffmpeg.get_ffmpeg_exe())") } finally { Pop-Location }
+    try {
+        Run $py @('-m','unittest','test_worker','test_audiobook','test_production')
+        Run $py @('-c',"from PyQt5.QtWidgets import QApplication;from desktop import Window;app=QApplication([]);w=Window();assert len(w.langs)>10;import importlib.util;assert importlib.util.find_spec('torch') is None")
+    } finally { Pop-Location }
     Remove-Item Env:QT_QPA_PLATFORM -ErrorAction SilentlyContinue
-    Push-Location $Stage
-    try { Run $py @('-m','unittest','test_worker','test_audiobook','test_production') } finally { Pop-Location }
     # Inventory installed wheels for downstream license review; no binary release is automatically published.
     $env:SEVENKL_STAGE=$Stage
     Run $py @('-c',"import importlib.metadata as m,json,os;from pathlib import Path;Path(os.environ['SEVENKL_STAGE'],'dependencies.json').write_text(json.dumps([{'name':d.metadata.get('Name'),'version':d.version,'license':d.metadata.get('License'),'license_expression':d.metadata.get('License-Expression')} for d in m.distributions()],indent=2),encoding='utf-8')")
@@ -127,12 +101,13 @@ try {
     if ($InstallTo) {
         $target=[IO.Path]::GetFullPath($InstallTo)
         if ($target.TrimEnd('\') -ne (Split-Path $Root -Parent).TrimEnd('\')) { throw 'InstallTo must be the parent of the bootstrap directory.' }
-        foreach ($name in @('runtime','upstream','espeak','ModelPack')) {
+        foreach ($name in @('runtime','espeak','voices','ThirdPartyLicenses')) {
             $old=Join-Path $target $name
             if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Recurse -Force }
         }
         Get-ChildItem -LiteralPath $Stage | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $target -Recurse -Force }
         if (!(Test-Path (Join-Path $target 'runtime\pythonw.exe'))) { throw 'Installed runtime not found' }
+        Remove-Item -Recurse -Force $Stage,$Cache -ErrorAction SilentlyContinue
         Write-Host "SUCCESS: $target" -ForegroundColor Green
         return
     }

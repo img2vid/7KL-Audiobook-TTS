@@ -1,26 +1,19 @@
-name: Cross-platform release packages
+name: CPU-only Piper release packages
 on:
   push:
     branches: [main]
-    tags: ['v*']
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  build:
-    needs: model-pack
+  windows:
     runs-on: windows-2022
-    strategy:
-      fail-fast: false
-      matrix:
-        compute: [CPU, CUDA]
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/setup-python@v5
         with:
-          name: Toucan-core-model-pack
-          path: ${{ runner.temp }}/7kl-models
-      - name: Compile online installer from tracked source
+          python-version: '3.10'
+      - name: Build bundled Piper installer
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
@@ -29,7 +22,6 @@ jobs:
           git archive --format=zip --output="$zip" HEAD
           if ($LASTEXITCODE -ne 0) { throw 'git archive failed' }
           Expand-Archive -LiteralPath $zip -DestinationPath $src -Force
-          $env:SEVENKL_CORE_PACK = Join-Path $env:RUNNER_TEMP '7kl-models\7KL-Toucan-Core-ModelPack.zip'
           python packaging/make_icon.py "$src\7kl.ico"
           if ($LASTEXITCODE -ne 0) { throw 'Icon generation failed' }
           python packaging/prepare_vendor.py "$src\vendor"
@@ -37,37 +29,23 @@ jobs:
           $dist = Join-Path $PWD 'dist'
           New-Item -ItemType Directory -Force $dist | Out-Null
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-          if (!(Test-Path $iscc)) {
-            choco install innosetup --version=6.5.4 --yes --no-progress
-            if ($LASTEXITCODE -ne 0) { throw 'Inno Setup installation failed' }
-          }
-          if (!(Test-Path $iscc)) { throw 'Inno Setup compiler missing' }
-          & $iscc "/DSourceRoot=$src" "/DDist=$dist" "/DCompute=${{ matrix.compute }}" "$PWD\online-installer.iss"
+          if (!(Test-Path $iscc)) { choco install innosetup --version=6.5.4 --yes --no-progress }
+          & $iscc "/DSourceRoot=$src" "/DDist=$dist" "$PWD\online-installer.iss"
           if ($LASTEXITCODE -ne 0) { throw 'Inno Setup compilation failed' }
-          $exe = Join-Path $dist "7KL-Audiobook-TTS-${{ matrix.compute }}-Online-Setup.exe"
-          if (!(Test-Path $exe)) { throw 'Installer missing' }
-          if ((Get-Item $exe).Length -ge 2000000000) { throw 'Release asset exceeds 2 GB cap' }
+          $exe = Join-Path $dist '7KL-Audiobook-TTS-Piper-Setup.exe'
+          if (!(Test-Path $exe) -or (Get-Item $exe).Length -ge 2000000000) { throw 'Missing or oversized installer' }
           (Get-FileHash -Algorithm SHA256 $exe).Hash | Set-Content "$exe.sha256.txt"
       - uses: actions/upload-artifact@v4
         with:
-          name: 7KL-Audiobook-TTS-${{ matrix.compute }}-Online-Setup
+          name: Windows-Piper
           path: dist/*
           if-no-files-found: error
-          retention-days: 30
-
   linux-native:
-    needs: model-pack
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: Toucan-core-model-pack
-          path: ${{ runner.temp }}/7kl-models
       - run: sudo apt-get update && sudo apt-get install -y rpm
       - run: bash -n linux/launch.sh linux/build-native.sh linux/build-flatpak.sh && bash linux/build-native.sh
-        env:
-          SEVENKL_CORE_PACK: ${{ runner.temp }}/7kl-models/7KL-Toucan-Core-ModelPack.zip
       - run: python3 packaging/check_size.py dist-linux
       - uses: actions/upload-artifact@v4
         with:
@@ -75,73 +53,36 @@ jobs:
           path: dist-linux/*
           if-no-files-found: error
   linux-flatpak:
-    needs: model-pack
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: Toucan-core-model-pack
-          path: ${{ runner.temp }}/7kl-models
       - run: sudo apt-get update && sudo apt-get install -y flatpak flatpak-builder
       - run: bash linux/build-flatpak.sh
-        env:
-          SEVENKL_CORE_PACK: ${{ runner.temp }}/7kl-models/7KL-Toucan-Core-ModelPack.zip
       - run: python3 packaging/check_size.py dist-flatpak
       - uses: actions/upload-artifact@v4
         with:
           name: Linux-flatpak-package
           path: dist-flatpak/*
           if-no-files-found: error
-  model-pack:
-    runs-on: ubuntu-22.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - run: python3 packaging/prepare_model_pack.py dist-models
-      - run: python3 packaging/check_size.py dist-models
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Toucan-core-model-pack
-          path: dist-models/*
-          if-no-files-found: error
-  publish-model-pack:
-    needs: [publish-windows, model-pack]
+
+  publish-windows:
+    needs: windows
     runs-on: ubuntu-22.04
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: Toucan-core-model-pack
+          name: Windows-Piper
           path: release
       - env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh release upload "v3.4.0-${GITHUB_SHA:0:12}" release/* --clobber
-  publish-windows:
-    needs: build
-    runs-on: ubuntu-22.04
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: 7KL-Audiobook-TTS-*-Online-Setup
-          merge-multiple: true
-          path: release
-      - name: Publish Windows setup files
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
         run: |
-          set -euo pipefail
-          tag="v3.4.0-${GITHUB_SHA:0:12}"
-          test -f release/7KL-Audiobook-TTS-CPU-Online-Setup.exe
-          test -f release/7KL-Audiobook-TTS-CUDA-Online-Setup.exe
+          tag="v4.0.0-${GITHUB_SHA:0:12}"
           if ! gh release view "$tag" >/dev/null 2>&1; then
-            gh release create "$tag" --target "$GITHUB_SHA" --title "7KL Audiobook TTS 3.4.0 (${GITHUB_SHA:0:12})" --prerelease --notes "Preview: Windows CPU/CUDA and Linux packages with bundled engine source and selected redistributable wheels; embedded core model pack, private Python and expanded license-checked wheelhouse. Each asset is below 2 GB. Remaining runtime dependencies and auxiliary models may require internet; optional model downloads are available inside the GUI. Package builds do not establish successful synthesis on every platform. Source and licensing information accompany the exact tagged revision."
+            gh release create "$tag" --target "$GITHUB_SHA" --title "7KL Audiobook TTS 4.0.0 — Piper CPU" --prerelease --notes "CPU-only Piper and optional eSpeak. Bundled Piper, CPU ONNX Runtime and starter English voice. No PyTorch, CUDA or Toucan weights. First setup may download smaller remaining dependencies."
           fi
           gh release upload "$tag" release/* --clobber
   publish-native:
@@ -157,7 +98,7 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh release upload "v3.4.0-${GITHUB_SHA:0:12}" release/* --clobber
+        run: gh release upload "v4.0.0-${GITHUB_SHA:0:12}" release/* --clobber
   publish-flatpak:
     needs: [publish-windows, linux-flatpak]
     runs-on: ubuntu-22.04
@@ -171,4 +112,4 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh release upload "v3.4.0-${GITHUB_SHA:0:12}" release/* --clobber
+        run: gh release upload "v4.0.0-${GITHUB_SHA:0:12}" release/* --clobber

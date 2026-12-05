@@ -212,7 +212,7 @@ def playlist(c,folder):
             f.write(f"#EXTINF:{row['frames']//RATE},{Path(row['filename']).stem}\n{row['filename']}\n")
     os.replace(tmp,dest)
 
-def render(folder,synthesize,stop_after=0,pause_file=None):
+def render(folder,synthesize,stop_after=0,pause_file=None,min_free=0):
     """Caller holds project lock. synthesize(text, id) returns float mono samples."""
     folder=Path(folder)
     with contextlib.closing(connect(folder)) as c:
@@ -226,12 +226,18 @@ def render(folder,synthesize,stop_after=0,pause_file=None):
                         c.execute('UPDATE chunks SET frames=NULL WHERE id=?',(i,));c.execute('DELETE FROM exports WHERE part=?',(part,));(folder/'audio'/'Audiobook.m4b').unlink(missing_ok=True);c.commit()
                     if pause_file and Path(pause_file).exists():print('Paused at segment boundary. Resume to continue.',flush=True);return
                     if stop_after and fresh>=stop_after:print('Session segment limit reached. Resume to continue.',flush=True);return
+                    if min_free and shutil.disk_usage(folder).free<min_free:
+                        print('Paused: less than 128 MiB free. Free space and resume.',flush=True);return
                     print(f'Synthesizing segment {i}/{total} (part {part})',flush=True)
                     n=write_segment(path,synthesize(row['text'],i));fresh+=1
                 if regenerated or n!=row['frames']:
                     c.execute('UPDATE chunks SET frames=? WHERE id=?',(n,i));c.execute('DELETE FROM exports WHERE part=?',(part,));(folder/'audio'/'Audiobook.m4b').unlink(missing_ok=True);c.commit()
                 done+=1
                 print(f'BOOK_PROGRESS {done}/{total}',flush=True)
+            if min_free:
+                needed=int(c.execute('SELECT coalesce(sum(frames),0) FROM chunks WHERE part=?',(part,)).fetchone()[0])*4+min_free
+                if shutil.disk_usage(folder).free<needed:
+                    print('Paused: not enough space to export this part. Resume after freeing disk space.',flush=True);return
             export_part(c,folder,part,cfg)
         print('Audiobook complete:',folder/'audio',flush=True)
 

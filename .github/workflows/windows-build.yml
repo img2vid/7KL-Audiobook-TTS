@@ -8,6 +8,10 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      - run: python packaging/prepare_vendor.py vendor
       - name: Build CPU installer (validation only)
         shell: powershell
         run: ./build.ps1 -Compute CPU

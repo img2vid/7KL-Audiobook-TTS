@@ -57,34 +57,11 @@
       ]
     },
     {
-      "name": "portaudio",
-      "buildsystem": "cmake-ninja",
-      "config-opts": [
-        "-DPA_BUILD_STATIC=OFF",
-        "-DPA_BUILD_SHARED=ON",
-        "-DPA_BUILD_TESTS=OFF",
-        "-DPA_BUILD_EXAMPLES=OFF",
-        "-DPA_USE_JACK=OFF",
-        "-DCMAKE_INSTALL_LIBDIR=lib",
-        "-DCMAKE_POLICY_VERSION_MINIMUM=3.5"
-      ],
-      "sources": [
-        {
-          "type": "archive",
-          "path": "portaudio-19.7.0-source.tar.gz",
-          "sha256": "PORTAUDIO_HASH"
-        }
-      ],
-      "post-install": [
-        "install -Dm644 LICENSE.txt /app/share/licenses/portaudio/LICENSE.txt"
-      ]
-    },
-    {
       "name": "7kl",
       "buildsystem": "simple",
       "build-commands": [
         "install -d /app/share/7kl-audiobook-tts /app/bin /app/share/applications /app/share/icons/hicolor/scalable/apps",
-        "cp *.py 7kl.svg LICENSE NOTICE.md THIRD_PARTY.md UPSTREAM-LICENSE.txt README.md /app/share/7kl-audiobook-tts/; cp -a vendor /app/share/7kl-audiobook-tts/",
+        "cp *.py requirements-cpu.txt 7kl.svg LICENSE NOTICE.md THIRD_PARTY.md UPSTREAM-LICENSE.txt README.md /app/share/7kl-audiobook-tts/; cp -a vendor /app/share/7kl-audiobook-tts/",
         "install -m755 launch.sh /app/share/7kl-audiobook-tts/launch.sh",
         "ln -s /app/share/7kl-audiobook-tts/launch.sh /app/bin/7kl-audiobook-tts",
         "install -m644 io.github.img2vid.SevenKLAudiobookTTS.desktop /app/share/applications/",

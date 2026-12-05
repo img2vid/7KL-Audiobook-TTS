@@ -7,12 +7,12 @@ dist="$repo/dist-linux"
 mkdir -p "$dist"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-version=3.4.0
+version=4.0.0
 id=io.github.img2vid.SevenKLAudiobookTTS
 stage="$work/root"
 app="$stage/usr/share/7kl-audiobook-tts"
 mkdir -p "$app" "$stage/usr/bin" "$stage/usr/share/applications" "$stage/usr/share/icons/hicolor/scalable/apps"
-cp ./*.py 7kl.svg LICENSE NOTICE.md THIRD_PARTY.md UPSTREAM-LICENSE.txt README.md "$app/"
+cp ./*.py requirements-cpu.txt 7kl.svg LICENSE NOTICE.md THIRD_PARTY.md UPSTREAM-LICENSE.txt README.md "$app/"
 python3 packaging/prepare_vendor.py "$app/vendor"
 install -m 755 linux/launch.sh "$app/launch.sh"
 printf '#!/bin/sh\nexec /usr/share/7kl-audiobook-tts/launch.sh "$@"\n' > "$stage/usr/bin/7kl-audiobook-tts"

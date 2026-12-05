@@ -1,16 +1,16 @@
 #define AppName "7KL Audiobook TTS"
 [Setup]
-AppId=7KL.Audiobook.TTS.{#Compute}
-AppName={#AppName} ({#Compute})
-AppVersion=3.4.0
+AppId=7KL.Audiobook.TTS.Piper
+AppName={#AppName} (CPU)
+AppVersion=4.0.0
 AppPublisher=7KL Audiobook TTS contributors
-DefaultDirName={localappdata}\Programs\7KL-Audiobook-TTS-{#Compute}
-DefaultGroupName=7KL Audiobook TTS ({#Compute})
+DefaultDirName={localappdata}\Programs\7KL-Audiobook-TTS-Piper
+DefaultGroupName=7KL Audiobook TTS (Piper CPU)
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir={#Dist}
-OutputBaseFilename=7KL-Audiobook-TTS-{#Compute}-Online-Setup
+OutputBaseFilename=7KL-Audiobook-TTS-Piper-Setup
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
@@ -19,7 +19,7 @@ LicenseFile={#SourceRoot}\LICENSE
 UninstallDisplayIcon={app}\7kl.ico
 Uninstallable=yes
 CreateUninstallRegKey=yes
-UninstallDisplayName=7KL Audiobook TTS ({#Compute})
+UninstallDisplayName=7KL Audiobook TTS (CPU)
 CloseApplications=yes
 [Files]
 Source: "{#SourceRoot}\*"; DestDir: "{app}\bootstrap"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -27,7 +27,7 @@ Source: "{#SourceRoot}\*"; DestDir: "{app}\bootstrap"; Flags: ignoreversion recu
 Name: desktopicon; Description: "Create a desktop shortcut"; Flags: unchecked
 [Icons]
 Name: "{group}\7KL Audiobook TTS"; Filename: "{app}\runtime\pythonw.exe"; Parameters: """{app}\desktop.py"""; WorkingDir: "{app}"; IconFilename: "{app}\7kl.ico"
-Name: "{autodesktop}\7KL Audiobook TTS ({#Compute})"; Filename: "{app}\runtime\pythonw.exe"; Parameters: """{app}\desktop.py"""; WorkingDir: "{app}"; IconFilename: "{app}\7kl.ico"; Tasks: desktopicon
+Name: "{autodesktop}\7KL Audiobook TTS (CPU)"; Filename: "{app}\runtime\pythonw.exe"; Parameters: """{app}\desktop.py"""; WorkingDir: "{app}"; IconFilename: "{app}\7kl.ico"; Tasks: desktopicon
 Name: "{group}\Uninstall 7KL Audiobook TTS"; Filename: "{uninstallexe}"
 [Run]
 Filename: "{app}\runtime\pythonw.exe"; Parameters: """{app}\desktop.py"""; WorkingDir: "{app}"; Description: "Launch 7KL Audiobook TTS"; Flags: postinstall nowait skipifsilent
@@ -58,6 +58,8 @@ Type: files; Name: "{app}\compute.txt"
 Type: filesandordirs; Name: "{app}\ThirdPartyLicenses"
 Type: files; Name: "{app}\manifest.json"
 Type: files; Name: "{app}\not-bundled.json"
+Type: filesandordirs; Name: "{app}\voices"
+Type: files; Name: "{app}\requirements-cpu.txt"
 [Code]
 procedure CurStepChanged(CurStep: TSetupStep);
 var
@@ -66,9 +68,9 @@ var
 begin
   if CurStep = ssPostInstall then
   begin
-    WizardForm.StatusLabel.Caption := 'Downloading and checking dependencies. See the PowerShell window.';
+    WizardForm.StatusLabel.Caption := 'Installing bundled Piper and remaining CPU dependencies. See the PowerShell window.';
     Params := '-NoLogo -NoProfile -ExecutionPolicy Bypass -File "' +
-      ExpandConstant('{app}\bootstrap\build.ps1') + '" -Compute {#Compute} -InstallTo "' +
+      ExpandConstant('{app}\bootstrap\build.ps1') + '" -Compute CPU -InstallTo "' +
       ExpandConstant('{app}') + '"';
     if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Params,
       ExpandConstant('{app}\bootstrap'), SW_SHOW, ewWaitUntilTerminated, ResultCode) then

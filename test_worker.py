@@ -1,41 +1,30 @@
 # SPDX-License-Identifier: GPL-3.0-only
-import unittest, tempfile, os
+import unittest,tempfile,shutil,os,contextlib
 from pathlib import Path
-from unittest.mock import patch
-from worker import chunks, copy_file_on_privilege_error, enable_windows_file_links, cpu_only_install
-class ChunkTests(unittest.TestCase):
-    def test_ascii(self):
-        self.assertEqual(list(chunks('Hello world. Again!',100)),['Hello world. Again!'])
-    def test_multilingual(self):
-        for text in ('বাংলা ভাষায় লেখা। '*100,'日本語の文章。'*100,'தமிழ் மொழி '*100):
-            parts=list(chunks(text,50));self.assertTrue(all(0<len(p)<=50 for p in parts));self.assertEqual(''.join(''.join(parts).split()),''.join(text.split()))
-    def test_empty(self):self.assertEqual(list(chunks('  ',50)),[])
-    def test_unbroken(self):self.assertEqual(list(chunks('a'*101,50)),['a'*50,'a'*50,'a'])
-class WindowsCompatibilityTests(unittest.TestCase):
-    @staticmethod
-    def denied(*a,**kw):
-        e=OSError('no symbolic-link privilege');e.winerror=1314;raise e
-    def test_file_copy_fallback(self):
+import numpy as np
+from worker import chunks,safe_audio,espeak_audio,make_synth,voice_path,DEFAULT_VOICE
+import audiobook as a,production as p
+class Tests(unittest.TestCase):
+    def test_chunks(self):
+        for text in ('বাংলা ভাষায় লেখা। '*100,'日本語の文章。'*100,'Hello world. '*100):
+            parts=list(chunks(text,100));self.assertTrue(all(0<len(x)<=100 for x in parts));self.assertEqual(''.join(''.join(parts).split()),''.join(text.split()))
+    def test_normalize_resample(self):
+        x=safe_audio(np.array([.1,2.,-.5]*1000),22050);self.assertEqual(len(x),round(3000*24000/22050));self.assertLessEqual(np.max(np.abs(x)),.971)
+        with self.assertRaises(ValueError):safe_audio([0,0],24000)
+    @unittest.skipUnless(shutil.which('espeak-ng') or shutil.which('espeak') or os.name=='nt','eSpeak unavailable')
+    def test_espeak_real(self):
+        x=espeak_audio('This is a test of audiobook narration.',{'lang':'en','duration':1});self.assertGreater(len(x),24000);self.assertGreater(np.std(x),.001)
+    def test_piper_real_if_bundled(self):
+        try:voice_path(DEFAULT_VOICE)
+        except FileNotFoundError:self.skipTest('Voice not staged')
+        x=make_synth({'engine':'piper','piper_voice':DEFAULT_VOICE,'duration':1,'chunk':150},1)('This is a test of audiobook narration.')
+        self.assertGreater(len(x),24000);self.assertGreater(np.std(x),.001)
+    def test_migrate(self):
         with tempfile.TemporaryDirectory() as t:
-            root=Path(t);src=root/'weights';src.write_bytes(b'model')
-            dest=root/'cache';copy_file_on_privilege_error(self.denied,'weights',dest)
-            self.assertEqual(dest.read_bytes(),b'model');self.assertFalse(dest.is_symlink())
-    def test_pathlib_direct_accessor_fallback(self):
-        with tempfile.TemporaryDirectory() as t:
-            src=Path(t)/'source';dest=Path(t)/'dest';src.write_bytes(b'config')
-            with patch.object(Path,'symlink_to',self.denied),patch.object(os,'symlink',self.denied):
-                enable_windows_file_links();dest.symlink_to(src)
-            self.assertEqual(dest.read_bytes(),b'config')
-    def test_no_overwrite_or_directory_fallback(self):
-        with tempfile.TemporaryDirectory() as t:
-            root=Path(t);src=root/'src';src.write_text('new');dst=root/'dst';dst.write_text('existing')
-            with self.assertRaises(OSError):copy_file_on_privilege_error(self.denied,src,dst)
-            self.assertEqual(dst.read_text(),'existing')
-            with self.assertRaises(OSError):copy_file_on_privilege_error(self.denied,root,root/'link')
-    def test_cpu_marker(self):
-        with tempfile.TemporaryDirectory() as t:
-            root=Path(t);(root/'compute.txt').write_text('CPU')
-            self.assertTrue(cpu_only_install(root))
-            (root/'compute.txt').write_text('CUDA')
-            self.assertFalse(cpu_only_install(root))
+            root=Path(t);src=root/'book.txt';src.write_text('Hello world. '*30);folder=root/'book';folder.mkdir()
+            a.create_project(folder,src,dict(chunk=100,part_chars=1000,encoding='utf-8',format='wav',gap=.1,bitrate=64,title='Test',author='Test'))
+            a.render(folder,lambda t,i:np.ones(480)*.1)
+            p.change_voice(folder,{'engine':'espeak','lang':'en'})
+            self.assertEqual(a.status(folder)['done'],0);self.assertEqual(a.status(folder)['config']['engine'],'espeak')
+            self.assertGreater(a.status(folder)['total'],0)
 if __name__=='__main__':unittest.main()

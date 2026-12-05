@@ -10,6 +10,7 @@ export UV_CACHE_DIR="$base/uv-cache"
 export UV_LINK_MODE=copy UV_PYTHON_INSTALL_BIN=0
 export PYTHONUTF8=1 PYTHONUNBUFFERED=1
 export PATH="$base/tools:$PATH"
+export QT_OPENGL=software QT_QUICK_BACKEND=software
 export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-xcb}"
 if [[ -n "${FLATPAK_ID:-}" ]]; then
   export PHONEMIZER_ESPEAK_LIBRARY=/app/lib/libespeak-ng.so.1
@@ -40,22 +41,8 @@ if [[ ! -x "$base/tools/uv" ]]; then
   install -m 755 "$t/uv-x86_64-unknown-linux-gnu/uv" "$base/tools/uv"
   rm -rf "$t"
 fi
-if [[ ! -f "$app/upstream/Utility/language_list.md" ]]; then
-  t="$(mktemp -d)"
-  if [[ -f "$source_dir/vendor/IMS-Toucan-$commit.tar.gz" ]]; then
-    cp "$source_dir/vendor/IMS-Toucan-$commit.tar.gz" "$t/upstream.tar.gz"
-  else
-    curl --fail --location --retry 3 -o "$t/upstream.tar.gz" "https://codeload.github.com/DigitalPhonetics/IMS-Toucan/tar.gz/$commit"
-  fi
-  tar -xzf "$t/upstream.tar.gz" -C "$t"
-  rm -rf "$app/upstream"
-  mv "$t/IMS-Toucan-$commit" "$app/upstream"
-  rm -rf "$t"
-fi
-compute="${SEVENKL_COMPUTE:-cpu}"
-case "$compute" in cpu) index=https://download.pytorch.org/whl/cpu;; cuda) index=https://download.pytorch.org/whl/cu121;; *) echo 'SEVENKL_COMPUTE must be cpu or cuda'; exit 2;; esac
-if [[ -n "${FLATPAK_ID:-}" && "$compute" == cuda ]]; then echo 'Flatpak is CPU-only in this release'; exit 2; fi
-printf "%s\n" "$compute" > "$app/compute.txt"
+compute=cpu
+if [[ ! -f "$app/voices/en_US-ljspeech-medium.onnx" ]]; then cp -a "$source_dir/vendor/voices" "$app/"; fi
 venv="$base/venv-$compute-$revision"
 if [[ ! -f "$venv/.ready" ]]; then
   echo "Preparing 7KL $compute Python environment (internet required)."
@@ -72,25 +59,11 @@ if [[ ! -f "$venv/.ready" ]]; then
     uv python install 3.10 --no-bin
     uv venv --python 3.10 --managed-python "$venv"
   fi
-  uv pip install --python "$venv/bin/python" torch==2.4.0 torchaudio==2.4.0 --index-url "$index" "${wheel_args[@]}"
-  grep -Ev '^(torch|torchaudio|huggingface-hub)[~=<>!]' "$app/upstream/requirements.txt" > "$app/requirements-linux.txt"
-  printf '%s\n' 'huggingface-hub==0.30.2' 'pyarrow==14.0.2' 'fsspec==2024.12.0' 'setuptools<81' 'pypdf==5.9.0' 'imageio-ffmpeg==0.6.0' >> "$app/requirements-linux.txt"
-  uv pip install --python "$venv/bin/python" -r "$app/requirements-linux.txt" "${wheel_args[@]}"
-  if [[ -d "$source_dir/vendor/licenses" ]]; then
-    cp -a "$source_dir/vendor/licenses" "$app/ThirdPartyLicenses"
-    cp "$source_dir/vendor/manifest.json" "$source_dir/vendor/not-bundled.json" "$app/"
-  fi
+  uv pip install --python "$venv/bin/python" --no-deps --no-index "$source_dir"/vendor/wheels/*.whl
+  uv pip install --python "$venv/bin/python" -r "$source_dir/requirements-cpu.txt" "${wheel_args[@]}"
   uv pip check --python "$venv/bin/python"
-  (
-    cd "$app/upstream"
-    "$venv/bin/python" -c 'import torch, torchaudio, soundfile, speechbrain, gradio, transphone; from phonemizer.backend import EspeakBackend; assert EspeakBackend.is_available(), "Install eSpeak NG shared library"; from InferenceInterfaces.ToucanTTSInterface import ToucanTTSInterface'
-  )
-  (cd "$app"; QT_QPA_PLATFORM=offscreen "$venv/bin/python" -c 'from PyQt5.QtWidgets import QApplication;from desktop import Window; a=QApplication([]);w=Window();assert len(w.langs)>7000')
+  (cd "$app"; QT_QPA_PLATFORM=offscreen "$venv/bin/python" -c 'from PyQt5.QtWidgets import QApplication;from desktop import Window; a=QApplication([]);w=Window();assert len(w.langs)>10')
   touch "$venv/.ready"
-fi
-if [[ -f "$source_dir/vendor/core-models.zip" && ! -f "$app/ModelPack/manifest.json" ]]; then
-  echo 'Extracting bundled speech models (no model download)'
-  "$venv/bin/python" -m zipfile -e "$source_dir/vendor/core-models.zip" "$app"
 fi
 if command -v ffmpeg >/dev/null 2>&1; then export IMAGEIO_FFMPEG_EXE="$(command -v ffmpeg)"; fi
 flock -u 9

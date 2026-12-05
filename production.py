@@ -170,3 +170,16 @@ def summary(folder):
         if c.execute("SELECT 1 FROM sqlite_master WHERE name='review'").fetchone():reviewed=c.execute("SELECT count(*) FROM review WHERE state='Approved'").fetchone()[0]
     size=sum(p.stat().st_size for p in Path(folder).rglob('*') if p.is_file())
     return dict(segments=count,characters=chars,reviewed=reviewed,disk_bytes=size,free_bytes=shutil.disk_usage(folder).free,**s)
+
+def change_voice(folder,settings):
+    """Explicit migration; never mix previous neural audio with new voice."""
+    allowed={'engine','piper_voice','model','lang','speaker','duration','chunk','gap'}
+    if settings.get('engine') not in ('piper','espeak'):raise ValueError('Invalid engine')
+    with a.project_lock(folder),contextlib.closing(a.connect(folder)) as c:
+        ensure(c);cfg=a.config_for(c)
+        cfg.update({k:v for k,v in settings.items() if k in allowed})
+        for row in c.execute('SELECT id FROM chunks'):
+            a.segment_path(folder,row[0]).unlink(missing_ok=True)
+        c.execute('UPDATE chunks SET frames=NULL');c.execute('DELETE FROM review')
+        invalidate_exports(c,folder)
+        c.execute("UPDATE meta SET value=? WHERE key='config'",(json.dumps(cfg,ensure_ascii=False),));c.commit()
