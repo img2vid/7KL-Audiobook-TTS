@@ -8,7 +8,7 @@ PAIR_TEXT='aa aar ab abk ae ave af afr ak aka am amh an arg ar ara as asm av ava
 _parts=PAIR_TEXT.split();ISO=dict(zip(_parts[::2],_parts[1::2]))
 ALIASES={'zho':'cmn','ara':'arb','aze':'azj','fas':'pes','msa':'zlm','ori':'ory','kok':'gom','est':'ekk','grn':'gug','nor':'nob','lav':'lvs','nep':'npi','uzb':'uzn','swa':'swh','mon':'khk'}
 MODEL_URL='https://github.com/xinjli/transphone/releases/download/v1.0/042801_base.tar.gz'
-MODEL_SHA256='' # Original host does not provide a digest; pin after CI checks.
+MODEL_SHA256='370dc3d7d550c2272e798ee89bd0181cc318dcf4391cc50d622384e61a703648' # Observed and verified by the original-provider download in CI.
 MODEL_LIMIT=180*1024**2
 
 def iso3(code):
@@ -17,7 +17,9 @@ def iso3(code):
     return ALIASES.get(c,c)
 def same_language(a,b):return iso3(a)==iso3(b)
 def nearest(code,candidates,limit=3):
-    code=iso3(code);candidates=set(candidates)
+    candidates=set(candidates)
+    if code in candidates:return [code]
+    code=iso3(code)
     if code in candidates:return [code]
     path=CATALOG.get(code,('',[]))[1]
     def score(c):
