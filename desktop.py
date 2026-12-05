@@ -96,6 +96,9 @@ class Window(QMainWindow, Studio):
         s['duration']=self.num(f,'Duration scale (higher = slower)',1.,.5,2.,.1)
         s['chunk']=self.num(f,'Max characters per segment',150,50,250,25)
         s['gap']=self.num(f,'Gap between chunks (s)',.15,0.,3.,.05)
+        s['silence_limit']=self.num(f,'Unexpected silence limit (seconds)',1.,.6,2.,.1)
+        s['quality_retries']=self.num(f,'Automatic retries per phrase',5,1,20)
+        note=QLabel('Always-on silence repair checks each phrase and saved segment, including old audio on Resume. Intentional pauses are retained. If retries fail, the passage stays pending.');note.setWordWrap(True);f.addRow(note)
         s['espeak_backup']=self.check(f,'Use matching eSpeak if Piper cannot render a phrase',False)
         self.out=self.line(f,'Output WAV',str(DATA/'speech.wav'),mode='save')
         self.button(f,'Refresh local Piper voices',self.refresh_voices)
@@ -146,7 +149,7 @@ class Window(QMainWindow, Studio):
     def book_resume(self):
         folder=self.book_folder()
         if not (folder/'book.sqlite3').exists():raise ValueError('Choose an existing audiobook project folder')
-        self.start('book_resume',dict(folder=str(folder),session_limit=self.book['session_limit'].value()))
+        self.start('book_resume',dict(folder=str(folder),session_limit=self.book['session_limit'].value(),silence_limit=self.s['silence_limit'].value(),quality_retries=self.s['quality_retries'].value()))
     def book_merge(self):
         folder=self.book_folder();self.start('book_merge',dict(folder=str(folder)),str(folder/'audio'/'Audiobook.m4b'))
     def book_open(self):

@@ -193,9 +193,14 @@ def export_valid(path,expected_frames):
 
 def pcm_blocks(c,folder,part,gap):
     """Stream exact frames in original segment order; no compressed-audio concat."""
-    for index,row in enumerate(c.execute('SELECT id,frames FROM chunks WHERE part=? ORDER BY id',(part,))):
+    cfg=config_for(c)
+    for index,row in enumerate(c.execute('SELECT id,frames,text FROM chunks WHERE part=? ORDER BY id',(part,))):
         path=segment_path(folder,row['id'])
         if not row['frames'] or wav_frames(path)!=row['frames']:raise RuntimeError('Part contains missing/truncated segment; resume synthesis first')
+        if cfg.get('engine') in ('piper','espeak'):
+            from narration_quality import file_issue,quality_options
+            issue=file_issue(path,row['text'],quality_options(cfg)[0])
+            if issue:raise RuntimeError(f"Segment {row['id']} failed silence scan: {issue}. Resume to repair automatically.")
         if index and gap:yield gap
         with wave.open(str(path),'rb') as src:
             remaining=row['frames']
@@ -264,30 +269,74 @@ def _invalidate_part(c,folder,part):
     c.execute('DELETE FROM exports WHERE part=?',(part,))
     for name in ('Audiobook.m4b','playlist.m3u8'):(Path(folder)/'audio'/name).unlink(missing_ok=True)
 
-def render(folder,synthesize,stop_after=0,pause_file=None,min_free=0):
-    """Caller holds project lock. synthesize(text, id) returns float mono samples."""
+def render(folder,synthesize,stop_after=0,pause_file=None,min_free=0,verify_audio=False):
+    """Validate every existing and new WAV, regenerate only failed segments.
+    Production worker enables verify_audio. Tests and external PCM generators can opt in.
+    """
+    from narration_quality import file_issue,quality_options,SpeechQualityError
     folder=Path(folder)
     with contextlib.closing(connect(folder)) as c:
-        cfg=config_for(c);total=c.execute('SELECT count(*) FROM chunks').fetchone()[0];done=0;fresh=0
+        cfg=config_for(c);limit,attempts=quality_options(cfg)
+        total=c.execute('SELECT count(*) FROM chunks').fetchone()[0];done=0;fresh=0
+        if verify_audio:
+            from production import ensure
+            ensure(c)
+        def paused():
+            if pause_file and Path(pause_file).exists():print('Paused at segment boundary. Resume to continue.',flush=True);return True
+            if stop_after and fresh>=stop_after:print('Session segment limit reached. Resume to continue.',flush=True);return True
+            if min_free and shutil.disk_usage(folder).free<min_free:print('Paused: low disk space. Free space and resume.',flush=True);return True
+            return False
+        def discard(i,part,path):
+            path.unlink(missing_ok=True)
+            c.execute('UPDATE chunks SET frames=NULL WHERE id=?',(i,))
+            if verify_audio:c.execute('DELETE FROM review WHERE id=?',(i,))
+            _invalidate_part(c,folder,part);c.commit()
+        def repair(row,part):
+            nonlocal fresh
+            i=row['id'];path=segment_path(folder,i);n=wav_frames(path)
+            issue=None
+            if not n:issue='Missing or invalid WAV'
+            elif row['frames'] is not None and n!=row['frames']:issue='Frame count mismatch'
+            elif verify_audio:issue=file_issue(path,row['text'],limit)
+            if issue:
+                if path.exists() or row['frames'] is not None:
+                    print(f'Auto-repair segment {i}: {issue}',flush=True)
+                    discard(i,part,path)
+                if paused():return False
+                print(f'Synthesizing segment {i}/{total} (part {part})',flush=True)
+                # Phrase-level retry occurs in the engine. Repeat the whole segment
+                # if the saved waveform still fails, including quantization damage.
+                for attempt in range(min(3,attempts) if verify_audio else 1):
+                    if pause_file and Path(pause_file).exists():print('Paused before retry; segment pending.',flush=True);return False
+                    try:
+                        n=write_segment(path,synthesize(row['text'],i))
+                        issue=file_issue(path,row['text'],limit) if verify_audio else None
+                        if issue:raise SpeechQualityError(issue)
+                    except SpeechQualityError as exc:
+                        discard(i,part,path)
+                        print(f'Segment {i} failed quality attempt {attempt+1}: {exc}',flush=True)
+                        last=exc
+                        continue
+                    except BaseException:
+                        discard(i,part,path);raise
+                    fresh+=1
+                    break
+                else:raise SpeechQualityError(f'Segment {i} remains pending after quality retries. Resume to retry; no incomplete audio exported.') from last
+                _invalidate_part(c,folder,part)
+                c.execute('UPDATE chunks SET frames=? WHERE id=?',(n,i));c.commit()
+            elif n!=row['frames']:
+                _invalidate_part(c,folder,part)
+                c.execute('UPDATE chunks SET frames=? WHERE id=?',(n,i));c.commit()
+            return True
         for part, in c.execute('SELECT DISTINCT part FROM chunks ORDER BY part').fetchall():
-            # Reconcile files with DB after abrupt shutdown; valid orphan WAVs are adopted.
             for row in c.execute('SELECT id,text,frames FROM chunks WHERE part=? ORDER BY id',(part,)).fetchall():
-                i=row['id'];path=segment_path(folder,i);n=wav_frames(path);regenerated=not n
-                if n and row['frames'] is not None and n!=row['frames']:
-                    path.unlink();n=0;regenerated=True
-                if not n:
-                    if row['frames'] is not None:
-                        c.execute('UPDATE chunks SET frames=NULL WHERE id=?',(i,));_invalidate_part(c,folder,part);c.commit()
-                    if pause_file and Path(pause_file).exists():print('Paused at segment boundary. Resume to continue.',flush=True);return
-                    if stop_after and fresh>=stop_after:print('Session segment limit reached. Resume to continue.',flush=True);return
-                    if min_free and shutil.disk_usage(folder).free<min_free:
-                        print('Paused: less than 128 MiB free. Free space and resume.',flush=True);return
-                    print(f'Synthesizing segment {i}/{total} (part {part})',flush=True)
-                    n=write_segment(path,synthesize(row['text'],i));fresh+=1
-                if regenerated or n!=row['frames']:
-                    c.execute('UPDATE chunks SET frames=? WHERE id=?',(n,i));c.execute('DELETE FROM exports WHERE part=?',(part,));(folder/'audio'/'Audiobook.m4b').unlink(missing_ok=True);c.commit()
+                if not repair(row,part):return
                 done+=1
                 print(f'BOOK_PROGRESS {done}/{total}',flush=True)
+            if verify_audio:
+                print(f'Final silence scan for part {part}',flush=True)
+                for row in c.execute('SELECT id,text,frames FROM chunks WHERE part=? ORDER BY id',(part,)).fetchall():
+                    if not repair(row,part):return
             if min_free:
                 needed=expected_part(c,part,cfg)*2+min_free
                 if shutil.disk_usage(folder).free<needed:

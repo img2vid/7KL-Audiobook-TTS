@@ -101,7 +101,10 @@ def np_espeak_checked(text,cfg):
     import numpy as np
     pieces=list(nq.split_preserving(text,min(120,int(cfg.get('chunk',150))),clauses=True))
     if not pieces:raise ValueError('Empty narration text')
-    return np.concatenate([nq.render_checked(piece,lambda s:espeak_audio(nq.spoken_text(s),cfg)) for piece in pieces])
+    gap,attempts=nq.quality_options(cfg)
+    def render_all(text):
+        return np.concatenate([nq.render_checked(piece,lambda s:espeak_audio(nq.spoken_text(s),cfg),attempts=attempts,max_gap=gap) for piece in nq.split_preserving(text,min(120,int(cfg.get('chunk',150))),clauses=True)])
+    return nq.checked_speech(render_all(text),text,max_gap=gap,strict_edges=True)
 
 THREAD_ENV=('OMP_NUM_THREADS','OPENBLAS_NUM_THREADS','MKL_NUM_THREADS','NUMEXPR_NUM_THREADS','BLIS_NUM_THREADS')
 def available_threads():
@@ -124,6 +127,8 @@ def configure_threads(requested=None):
 
 def make_synth(cfg,threads=None):
     n=configure_threads(threads)
+    silence_limit,quality_retries=nq.quality_options(cfg)
+    print(f'Continuous silence repair: {silence_limit:.2f}s limit, {quality_retries} retry budget per phrase',flush=True)
     if cfg.get('engine')=='espeak':
         print('eSpeak renders one phrase at a time; CPU thread budget applies mainly to Piper and NumPy.',flush=True)
         mode,code=wide.route(cfg,'',espeak_codes())
@@ -205,7 +210,7 @@ def make_synth(cfg,threads=None):
             peak=float(np.max(np.abs(audio))) if audio.size else 0
             if peak>1e-6:audio=audio/peak*.85
             # Check every returned spoken sentence, not only the combined segment.
-            audio_parts.append(nq.checked_speech(safe_audio(audio,config.sample_rate),ipa))
+            audio_parts.append(nq.checked_speech(safe_audio(audio,config.sample_rate),ipa,max_gap=silence_limit,strict_edges=True))
         if not audio_parts:raise nq.SpeechQualityError('Piper returned no spoken audio')
         return np.concatenate(audio_parts)
     def synth(text):
@@ -216,8 +221,8 @@ def make_synth(cfg,threads=None):
         audio=[]
         for i,piece in enumerate(phrases):
             if i:audio.append(np.zeros(1920,dtype=np.float32))
-            audio.append(nq.render_checked(piece,render_phrase,backup))
-        return np.concatenate(audio)
+            audio.append(nq.render_checked(piece,render_phrase,backup,attempts=quality_retries,max_gap=silence_limit))
+        return nq.checked_speech(np.concatenate(audio),text,max_gap=silence_limit,strict_edges=True)
     return synth
 def run(j):
     DATA.mkdir(parents=True,exist_ok=True)
@@ -243,9 +248,15 @@ def run(j):
                 return
             if j.get('import_only'):return
             if kind not in ('book_create','book_resume'):raise ValueError('Unknown job')
-            with contextlib.closing(connect(folder)) as c:cfg=config_for(c)
+            with contextlib.closing(connect(folder)) as c:
+                cfg=config_for(c)
+                # Quality preferences may be changed on resume without changing the saved voice.
+                for key in ('silence_limit','quality_retries'):
+                    if key in j:cfg[key]=j[key]
+                nq.quality_options(cfg)
+                c.execute("UPDATE meta SET value=? WHERE key='config'",(json.dumps(cfg,ensure_ascii=False),));c.commit()
             synth=make_synth(cfg,j.get('threads',2))
-            render(folder,lambda t,i:synth(t),int(j.get('session_limit',0)),j.get('pause_file'),min_free=128*1024**2)
+            render(folder,lambda t,i:synth(t),int(j.get('session_limit',0)),j.get('pause_file'),min_free=128*1024**2,verify_audio=True)
         return
     if kind=='extended_model':
         if j.get('offline'):raise ValueError('Disable offline mode to download the extended pronunciation model')

@@ -76,7 +76,13 @@ def sound_stats(samples,rate=24000):
         else:run=0
     return {'first':first*step,'last':min(len(a),(last+1)*step),'active_seconds':len(active)*step/rate,'internal_gap':longest*step/rate,'seconds':len(a)/rate,'leading':first*step/rate,'trailing':max(0,len(a)-(last+1)*step)/rate,'peak':float(np.max(np.abs(a)))}
 
-def checked_speech(samples,text,rate=24000,trim=True):
+DEFAULT_GAP=1.0
+DEFAULT_RETRIES=5
+
+def quality_options(cfg):
+    return max(.6,min(2.,float(cfg.get('silence_limit',DEFAULT_GAP)))),max(1,min(20,int(cfg.get('quality_retries',DEFAULT_RETRIES))))
+
+def checked_speech(samples,text,rate=24000,trim=True,max_gap=1.35,strict_edges=False):
     import numpy as np
     a=np.asarray(samples,dtype=np.float32).reshape(-1)
     if not has_speech(text):
@@ -87,8 +93,10 @@ def checked_speech(samples,text,rate=24000,trim=True):
     letters=sum(unicodedata.category(c)[0] in 'LN' for c in text)
     if stats['active_seconds']<max(.035,min(.75,letters*.012)):
         raise SpeechQualityError(f"Suspiciously little speech ({stats['active_seconds']:.2f}s, {letters} letters/digits)")
-    if stats['internal_gap']>1.35:
+    if stats['internal_gap']>max_gap:
         raise SpeechQualityError(f"Suspicious internal silence ({stats['internal_gap']:.2f}s)")
+    if strict_edges and max(stats['leading'],stats['trailing'])>max_gap:
+        raise SpeechQualityError(f"Excessive boundary silence ({stats['leading']:.2f}s leading, {stats['trailing']:.2f}s trailing)")
     if trim:
         # Retain small padding and all audible samples; only trim leading/trailing silence.
         first=max(0,stats['first']-round(.07*rate));last=min(len(a),stats['last']+round(.12*rate))
@@ -102,19 +110,57 @@ def retry_pieces(text):
     pos=min(candidates,key=lambda i:abs(i-len(text)/2))
     return [text[:pos].strip(),text[pos:].strip()]
 
-def render_checked(text,render,fallback=None,depth=0):
-    """Render and validate each phrase; retry smaller phrases, then explicit fallback.
-    Every returned piece corresponds to all its original non-whitespace text.
+def render_checked(text,render,fallback=None,depth=0,*,attempts=DEFAULT_RETRIES,max_gap=DEFAULT_GAP):
+    """Retry the same phrase, then split at word boundaries; validate every result.
+    Bounded retries prevent an endless loop on an unsupported language or broken voice.
     """
     import numpy as np
     if not has_speech(text):return np.zeros(2400,dtype=np.float32)
-    try:return checked_speech(render(text),text)
-    except (SpeechQualityError,ValueError,RuntimeError) as exc:
-        print('Speech quality retry:',str(exc),'; text:',repr(text[:100]),flush=True)
-        pieces=retry_pieces(text) if depth<3 else []
-        if pieces:
-            return np.concatenate([render_checked(piece,render,fallback,depth+1) for piece in pieces])
-        if fallback is not None:
-            print('Using explicitly enabled native eSpeak backup for:',repr(text[:100]),flush=True)
-            return checked_speech(fallback(text),text)
-        raise SpeechQualityError('Speech could not be safely rendered; segment not saved. '+str(exc)) from exc
+    last=None
+    for attempt in range(max(1,attempts)):
+        try:
+            audio=checked_speech(render(text),text,max_gap=max_gap,strict_edges=True)
+            if attempt:print(f'Speech quality recovered on attempt {attempt+1}: {text[:80]!r}',flush=True)
+            return audio
+        except (SpeechQualityError,ValueError,RuntimeError) as exc:
+            last=exc
+            print(f'Speech quality retry {attempt+1}/{attempts}: {exc}; text: {text[:100]!r}',flush=True)
+            # Try whole phrase twice, then isolate smaller phrases to save CPU time.
+            if attempt>=1 and depth<3 and retry_pieces(text):break
+    pieces=retry_pieces(text) if depth<3 else []
+    if pieces:
+        if canonical(''.join(pieces))!=canonical(text):raise SpeechQualityError('Retry split lost text')
+        try:
+            result=np.concatenate([render_checked(piece,render,fallback,depth+1,attempts=attempts,max_gap=max_gap) for piece in pieces])
+            return checked_speech(result,text,max_gap=max_gap,strict_edges=True)
+        except SpeechQualityError as exc:
+            last=exc
+            # If a partial repair failed, try the entire phrase again, not a partial result.
+            for attempt in range(max(0,attempts-2)):
+                try:return checked_speech(render(text),text,max_gap=max_gap,strict_edges=True)
+                except (SpeechQualityError,ValueError,RuntimeError) as exc:last=exc
+    if fallback is not None:
+        for attempt in range(min(3,attempts)):
+            try:
+                print('Trying explicitly enabled native eSpeak backup:',repr(text[:100]),flush=True)
+                return checked_speech(fallback(text),text,max_gap=max_gap,strict_edges=True)
+            except (SpeechQualityError,ValueError,RuntimeError) as exc:last=exc
+    raise SpeechQualityError('Speech quality retries exhausted; passage not saved. '+str(last)) from last
+
+def file_issue(path,text,max_gap=DEFAULT_GAP):
+    """Validate saved PCM after quantization, including valid-sized silent files."""
+    import wave,numpy as np
+    try:
+        with wave.open(str(path),'rb') as f:
+            if (f.getnchannels(),f.getsampwidth(),f.getframerate())!=(1,2,24000):return 'Unexpected WAV format'
+            count=f.getnframes()
+            if not 0<count<=24000*180:return 'Empty or oversized segment'
+            data=f.readframes(count)
+            if len(data)!=2*count:return 'Truncated segment'
+        samples=np.frombuffer(data,dtype='<i2').astype(np.float32)/32768
+        if not has_speech(text):
+            if len(samples)>24000*.5:return 'Excessive punctuation-only pause'
+            return None
+        checked_speech(samples,text,trim=False,max_gap=max_gap,strict_edges=True)
+    except (OSError,ValueError,wave.Error,EOFError) as exc:return 'Suspicious audio: '+str(exc)
+    return None

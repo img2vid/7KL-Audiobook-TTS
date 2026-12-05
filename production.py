@@ -176,7 +176,7 @@ def summary(folder):
 
 def change_voice(folder,settings):
     """Explicit migration; never mix previous neural audio with new voice."""
-    allowed={'engine','piper_voice','model','lang','speaker','duration','chunk','gap','target','language_mode','g2p_hint','lexicon','lexicon_sha256','espeak_backup'}
+    allowed={'engine','piper_voice','model','lang','speaker','duration','chunk','gap','target','language_mode','g2p_hint','lexicon','lexicon_sha256','espeak_backup','silence_limit','quality_retries'}
     if settings.get('engine') not in ('piper','espeak'):raise ValueError('Invalid engine')
     with a.project_lock(folder),contextlib.closing(a.connect(folder)) as c:
         ensure(c);cfg=a.config_for(c)
@@ -188,19 +188,8 @@ def change_voice(folder,settings):
         c.execute("UPDATE meta SET value=? WHERE key='config'",(json.dumps(cfg,ensure_ascii=False),));c.commit()
 
 def audio_issue(path,text):
-    import wave,numpy as np
-    from narration_quality import has_speech,sound_stats,checked_speech,SpeechQualityError
-    if not has_speech(text):return None
-    try:
-        with wave.open(str(path),'rb') as f:
-            # Bound memory for corrupt or abnormally huge segments.
-            if f.getnframes()>a.RATE*180:return 'Segment longer than three minutes; inspect or regenerate'
-            samples=np.frombuffer(f.readframes(f.getnframes()),dtype='<i2').astype(np.float32)/32768
-        checked_speech(samples,text,trim=False)
-        stats=sound_stats(samples)
-        if max(stats['leading'],stats['trailing'])>1.25:return 'Excessive leading/trailing silence'
-    except (OSError,ValueError,wave.Error,EOFError) as exc:return 'Suspicious audio: '+str(exc)
-    return None
+    from narration_quality import file_issue
+    return file_issue(path,text)
 
 def repair_audio(folder):
     """Caller holds project lock. Mark suspect WAVs pending and invalidate corrupt exports."""

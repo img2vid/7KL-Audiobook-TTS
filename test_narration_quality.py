@@ -26,9 +26,34 @@ class QualityTests(unittest.TestCase):
             seen.append(t)
             return bad if ' ' in t else tone()
         result=q.render_checked('Hello world',engine)
-        self.assertEqual(seen,['Hello world','Hello','world'])
+        self.assertEqual(seen,['Hello world','Hello world','Hello','world'])
         self.assertGreater(len(result),24000)
         with self.assertRaises(q.SpeechQualityError):q.render_checked('hello',lambda t:np.zeros(24000))
+    def test_retry_same_phrase_and_boundary(self):
+        bad=np.concatenate([tone(),np.zeros(4*24000,dtype=np.float32)])
+        seen=[]
+        def flaky(text):
+            seen.append(text);return bad if len(seen)<3 else tone()
+        x=q.render_checked('Hello',flaky,attempts=5)
+        self.assertEqual(seen,['Hello']*3);self.assertGreater(len(x),10000)
+    def test_automatic_resume_and_fresh_retry(self):
+        with tempfile.TemporaryDirectory() as t:
+            root=Path(t);folder=root/'book';folder.mkdir();src=root/'text.txt'
+            src.write_text('Hello world. '*30,encoding='utf-8')
+            cfg=dict(chunk=100,part_chars=400,encoding='utf-8-sig',format='wav',gap=.15,bitrate=64,title='Book',author='Author')
+            a.create_project(folder,src,cfg)
+            a.render(folder,lambda text,i:tone(),verify_audio=True)
+            a.write_segment(a.segment_path(folder,2),np.zeros(21600,dtype=np.float32))
+            calls=[]
+            def flaky(text,i):
+                calls.append(i);return np.zeros(21600,dtype=np.float32) if len(calls)==1 else tone()
+            a.render(folder,flaky,verify_audio=True)
+            self.assertEqual(calls,[2,2]);self.assertEqual(a.status(folder)['done'],a.status(folder)['total'])
+            a.write_segment(a.segment_path(folder,2),np.zeros(21600,dtype=np.float32))
+            with self.assertRaises(q.SpeechQualityError):a.render(folder,lambda text,i:np.zeros(21600),verify_audio=True)
+            self.assertFalse(a.segment_path(folder,2).exists())
+            self.assertEqual(a.status(folder)['done'],a.status(folder)['total']-1)
+            self.assertEqual(a.status(folder)['exports'],a.status(folder)['parts']-1)
     def test_repair_and_integrity(self):
         with tempfile.TemporaryDirectory() as t:
             root=Path(t);folder=root/'book';folder.mkdir();src=root/'text.txt';src.write_text(MOBY,encoding='utf-8')
