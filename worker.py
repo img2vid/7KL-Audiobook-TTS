@@ -103,10 +103,29 @@ def np_espeak_checked(text,cfg):
     if not pieces:raise ValueError('Empty narration text')
     return np.concatenate([nq.render_checked(piece,lambda s:espeak_audio(nq.spoken_text(s),cfg)) for piece in pieces])
 
-def make_synth(cfg,threads=2):
-    n=max(1,min(2,int(threads or 2)))
-    for k in ('OMP_NUM_THREADS','OPENBLAS_NUM_THREADS','MKL_NUM_THREADS','NUMEXPR_NUM_THREADS'):os.environ[k]=str(n)
+THREAD_ENV=('OMP_NUM_THREADS','OPENBLAS_NUM_THREADS','MKL_NUM_THREADS','NUMEXPR_NUM_THREADS','BLIS_NUM_THREADS')
+def available_threads():
+    """Respect Linux affinity and the OS logical CPU count elsewhere."""
+    affinity=getattr(os,'sched_getaffinity',None)
+    if affinity:
+        try:return max(1,len(affinity(0)))
+        except OSError:pass
+    return max(1,os.cpu_count() or 1)
+def default_threads():
+    return min(2,available_threads())
+def resolve_threads(requested=None):
+    try:n=int(requested) if requested is not None else default_threads()
+    except (TypeError,ValueError,OverflowError):raise ValueError('CPU thread count must be an integer')
+    return max(1,min(available_threads(),n))
+def configure_threads(requested=None):
+    n=resolve_threads(requested)
+    for key in THREAD_ENV:os.environ[key]=str(n)
+    return n
+
+def make_synth(cfg,threads=None):
+    n=configure_threads(threads)
     if cfg.get('engine')=='espeak':
+        print('eSpeak renders one phrase at a time; CPU thread budget applies mainly to Piper and NumPy.',flush=True)
         mode,code=wide.route(cfg,'',espeak_codes())
         print('eSpeak route:',mode,code,flush=True)
         return lambda text: np_espeak_checked(text,dict(cfg,lang=code))
@@ -203,6 +222,10 @@ def make_synth(cfg,threads=2):
 def run(j):
     DATA.mkdir(parents=True,exist_ok=True)
     kind=j['kind']
+    n=configure_threads(j.get('threads'))
+    j['threads']=n
+    if kind in ('synth','book_create','book_resume','diagnostics'):
+        print(f'CPU thread budget: {n}/{available_threads()} logical processors',flush=True)
     if kind.startswith('book_'):
         from audiobook import project_lock,create_project,connect,config_for,render,merge_book
         folder=Path(j['folder']).resolve()

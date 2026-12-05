@@ -29,4 +29,4 @@ jobs:
           OMP_NUM_THREADS: '1'
         run: |
           python -c "from worker import download_voice,DEFAULT_VOICE;download_voice(DEFAULT_VOICE,'voices',revision='v1.0.0')"
-          python -m unittest test_narration_quality.QualityTests.test_real_moby_dick_if_bundled
+          python -m unittest test_narration_quality.QualityTests.test_real_moby_dick_if_bundled test_worker.Tests.test_piper_multiple_threads_if_bundled

@@ -65,7 +65,7 @@
         "install -m755 launch.sh /app/share/7kl-audiobook-tts/launch.sh",
         "ln -s /app/share/7kl-audiobook-tts/launch.sh /app/bin/7kl-audiobook-tts",
         "install -m644 io.github.img2vid.SevenKLAudiobookTTS.desktop /app/share/applications/",
-        "install -m644 io.github.img2vid.SevenKLAudiobookTTS.svg /app/share/icons/hicolor/scalable/apps/"
+        "install -m644 7kl.svg /app/share/icons/hicolor/scalable/apps/io.github.img2vid.SevenKLAudiobookTTS.svg"
       ],
       "sources": [
         {

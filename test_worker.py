@@ -1,10 +1,31 @@
 # SPDX-License-Identifier: GPL-3.0-only
 import unittest,tempfile,shutil,os,contextlib
+from unittest.mock import patch
 from pathlib import Path
 import numpy as np
-from worker import chunks,safe_audio,espeak_audio,make_synth,voice_path,DEFAULT_VOICE
+from worker import chunks,safe_audio,espeak_audio,make_synth,voice_path,DEFAULT_VOICE,available_threads,default_threads,resolve_threads,configure_threads,THREAD_ENV
 import audiobook as a,production as p
 class Tests(unittest.TestCase):
+    def test_thread_budget(self):
+        with patch('worker.available_threads',return_value=16),patch.dict(os.environ):
+            self.assertEqual(default_threads(),2)
+            self.assertEqual(resolve_threads(8),8)
+            self.assertEqual(resolve_threads(100),16)
+            self.assertEqual(resolve_threads(0),1)
+            self.assertEqual(configure_threads(12),12)
+            self.assertTrue(all(os.environ[k]=='12' for k in THREAD_ENV))
+        with patch('worker.available_threads',return_value=1):
+            self.assertEqual(default_threads(),1)
+            self.assertEqual(resolve_threads(4),1)
+    def test_piper_multiple_threads_if_bundled(self):
+        try:voice_path(DEFAULT_VOICE)
+        except FileNotFoundError:self.skipTest('Voice not staged')
+        n=min(4,available_threads())
+        with patch.dict(os.environ):
+            x=make_synth({'engine':'piper','piper_voice':DEFAULT_VOICE,'duration':1,'chunk':150},n)('This audiobook uses multiple CPU threads.')
+            self.assertGreater(len(x),24000)
+            self.assertGreater(np.std(x),.001)
+            print('Piper multi-thread test:',n,'threads',flush=True)
     def test_chunks(self):
         for text in ('বাংলা ভাষায় লেখা। '*100,'日本語の文章。'*100,'Hello world. '*100):
             parts=list(chunks(text,100));self.assertTrue(all(0<len(x)<=100 for x in parts));self.assertEqual(''.join(''.join(parts).split()),''.join(text.split()))

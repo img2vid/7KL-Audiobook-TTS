@@ -7,7 +7,7 @@ dist="$repo/dist-linux"
 mkdir -p "$dist"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-version=4.2.0
+version=4.2.1
 id=io.github.img2vid.SevenKLAudiobookTTS
 stage="$work/root"
 app="$stage/usr/share/7kl-audiobook-tts"
@@ -18,7 +18,7 @@ install -m 755 linux/launch.sh "$app/launch.sh"
 printf '#!/bin/sh\nexec /usr/share/7kl-audiobook-tts/launch.sh "$@"\n' > "$stage/usr/bin/7kl-audiobook-tts"
 chmod 755 "$stage/usr/bin/7kl-audiobook-tts"
 install -m 644 linux/7kl-audiobook-tts.desktop "$stage/usr/share/applications/7kl-audiobook-tts.desktop"
-install -m 644 "linux/$id.svg" "$stage/usr/share/icons/hicolor/scalable/apps/$id.svg"
+install -m 644 "7kl.svg" "$stage/usr/share/icons/hicolor/scalable/apps/$id.svg"
 mkdir -p "$stage/DEBIAN"
 cat > "$stage/DEBIAN/control" <<EOF
 Package: 7kl-audiobook-tts
@@ -42,7 +42,7 @@ Name: 7kl-audiobook-tts
 Version: $version
 Release: 1
 Summary: Multilingual audiobook maker (online runtime setup)
-License: GPL-3.0-only AND Apache-2.0
+License: GPL-3.0-only AND GPL-3.0-or-later AND Apache-2.0 AND CC-BY-4.0 AND MIT AND BSD-3-Clause AND PSF-2.0
 BuildArch: x86_64
 AutoReqProv: no
 Requires: bash, curl, ca-certificates, tar, gzip, coreutils, util-linux, espeak-ng, libglvnd-glx, libglvnd-egl, libxkbcommon-x11, xcb-util-wm, xcb-util-image, xcb-util-keysyms, xcb-util-renderutil
@@ -60,11 +60,11 @@ EOF
 rpmbuild --define "_topdir $rpmroot" --define '_build_id_links none' -bb "$rpmroot/SPECS/7kl.spec"
 find "$rpmroot/RPMS" -name '*.rpm' -exec cp {} "$dist/" \;
 rpm -qip "$dist/"*.rpm
-# AppImage packages the same online launcher, not the downloaded Python wheels.
+# AppImage packages the same bundled wheelhouse and online runtime launcher.
 appdir="$work/7KL.AppDir"
 mkdir -p "$appdir"
 cp -a "$stage/usr" "$appdir/"
-cp "linux/$id.svg" "$appdir/$id.svg"
+cp "7kl.svg" "$appdir/$id.svg"
 cp linux/7kl-audiobook-tts.desktop "$appdir/7kl-audiobook-tts.desktop"
 cat > "$appdir/AppRun" <<'EOF'
 #!/usr/bin/env bash

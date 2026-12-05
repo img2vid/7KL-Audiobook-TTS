@@ -13,7 +13,7 @@
 | Fedora | .rpm |
 | Other Linux | .AppImage or .flatpak |
 
-Choose the **4.2.0 Piper CPU** preview. The older Toucan/CUDA releases are historical versions. No GPU, Vulkan, CUDA, PyTorch or neural training is required in 4.0.
+Choose the **4.2.1 Piper CPU** preview. The older Toucan/CUDA releases are historical versions. No GPU, Vulkan, CUDA, PyTorch or neural training is required.
 
 ## Make an audiobook
 
@@ -40,9 +40,13 @@ For Transphone, disable offline mode and click **Download extended pronunciation
 
 The catalog also includes languages without usable written text or acoustic resources. Inclusion is not a claim of validated speech, intelligibility or native pronunciation. Additional voice downloads retain their own model cards. Save an example JSON rules file from Models & tools; custom mode uses raw IPA when no file is supplied. Extended pronunciation is optional and may be slower than native Piper on old PCs.
 
+## CPU speed and thread settings
+
+Use the **CPU threads** control at the top of the application. The default is 2 (or 1 on a single-thread CPU). Select any count up to the logical processors detected by the operating system, or click **All CPU threads**. The setting is remembered and applies to the next job, including resumed audiobooks. Piper's ONNX CPU session uses the selected budget; extended pronunciation uses the NumPy thread environment. eSpeak still renders one phrase at a time. More threads may increase memory usage or reduce performance on some computers. On a 2-core/4-thread i3-3220, compare 2 and 4 threads.
+
 ## Older PCs
 
-Piper uses CPU ONNX Runtime, with a maximum of two inference threads and bounded segments. eSpeak uses a very small CPU speech synthesizer with a more robotic sound. No automatic engine switching occurs. If existing audio is bad, open the project, select the desired engine and voice in Speech & batch, then click **Change voice / regenerate project**. This deletes old audio only after confirmation, retains imported text and makes all segments pending again. Back up first.
+Piper uses CPU ONNX Runtime, with adjustable inference threads and bounded segments. eSpeak uses a very small CPU speech synthesizer with a more robotic sound. No automatic engine switching occurs. If existing audio is bad, open the project, select the desired engine and voice in Speech & batch, then click **Change voice / regenerate project**. This deletes old audio only after confirmation, retains imported text and makes all segments pending again. Back up first.
 
 The installer still fetches smaller dependencies such as Qt, NumPy and FFmpeg if needed. Piper, CPU ONNX Runtime and one English voice are bundled. Linux may need host libraries or the Flatpak runtime. Keep at least a few GB of free space; rendering pauses if space becomes too low. Intermediate WAV files require roughly 173 MB per hour. Actual performance on older PCs varies.
 

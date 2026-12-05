@@ -2,11 +2,11 @@
 """Windows and Linux desktop front end; no model is loaded on the UI thread."""
 import os, sys, re, json, tempfile, shlex, subprocess
 from pathlib import Path
-from PyQt5.QtCore import QProcess, Qt, QUrl, QProcessEnvironment, QTimer
+from PyQt5.QtCore import QProcess, Qt, QUrl, QProcessEnvironment, QTimer, QSettings
 from PyQt5.QtGui import QDesktopServices, QFont, QTextCursor, QIcon
 from PyQt5.QtWidgets import *
 from studio import Studio
-from worker import languages, DEFAULT_VOICE, voice_path, espeak_codes
+from worker import languages, DEFAULT_VOICE, voice_path, espeak_codes, available_threads, default_threads, resolve_threads, THREAD_ENV
 import wide_languages as wide
 ROOT=Path(__file__).resolve().parent; UP=ROOT/'upstream'
 DATA=Path(os.environ.get('TOUCAN_DATA',str(Path.home()/'ToucanDesktopData'))).resolve()
@@ -18,7 +18,10 @@ class Window(QMainWindow, Studio):
         self.data_dir=DATA;self.tab_ids={};self.langs=languages();self.espeak_codes=espeak_codes();self.process=None;self.jobfile=None;self.last=None;self.batch=[]
         main=QWidget();self.setCentralWidget(main);v=QVBoxLayout(main)
         top=QHBoxLayout(); title=QLabel('7KL Audiobook TTS');title.setFont(QFont('Segoe UI',20,QFont.Bold));top.addWidget(title);top.addStretch();top.addWidget(QLabel(f'{len(wide.CATALOG):,} language entries · Piper CPU'))
-        v.addLayout(top);bar=QHBoxLayout();bar.addWidget(QLabel('CPU-only · no graphics accelerator'));bar.addWidget(QLabel('CPU threads'));self.threads=QSpinBox();self.threads.setRange(1,2);self.threads.setValue(2);bar.addWidget(self.threads);self.offline=QCheckBox('Offline (disable voice downloads)');self.offline.setChecked(True);bar.addWidget(self.offline);bar.addStretch();v.addLayout(bar)
+        v.addLayout(top);bar=QHBoxLayout();bar.addWidget(QLabel('CPU-only · no graphics accelerator'));bar.addWidget(QLabel('CPU threads'));self.threads=QSpinBox();self.thread_settings=QSettings('7KL','Audiobook TTS');self.threads.setRange(1,available_threads());
+        try:chosen=resolve_threads(self.thread_settings.value('cpu_threads',default_threads()))
+        except ValueError:chosen=default_threads()
+        self.threads.setValue(chosen);self.threads.setToolTip('Logical CPU threads for the next Piper synthesis job. More threads can increase RAM use and may be slower. eSpeak remains sequential.');self.threads.valueChanged.connect(lambda n:self.thread_settings.setValue('cpu_threads',n));bar.addWidget(self.threads);self.button(bar,'All CPU threads',lambda:self.threads.setValue(available_threads()));self.offline=QCheckBox('Offline (disable voice downloads)');self.offline.setChecked(True);bar.addWidget(self.offline);bar.addStretch();v.addLayout(bar)
         workspace=QHBoxLayout();self.navigation=QListWidget();self.navigation.setMaximumWidth(205);self.navigation.setMinimumWidth(160);workspace.addWidget(self.navigation);self.tabs=QTabWidget();self.tabs.tabBar().hide();workspace.addWidget(self.tabs,1);v.addLayout(workspace,4)
         self.audiobooks();self.build_studio();self.synthesis();self.tools();self.tabs.setCurrentIndex(0);self.navigation.setCurrentRow(0);self.navigation.currentRowChanged.connect(self.tabs.setCurrentIndex);self.tabs.currentChanged.connect(self.navigation.setCurrentRow)
         row=QHBoxLayout();self.status=QLabel('Ready');row.addWidget(self.status,1);self.pause_btn=QPushButton('Pause after segment');self.pause_btn.setEnabled(False);self.pause_btn.clicked.connect(lambda:self.safe(self.pause_book));row.addWidget(self.pause_btn);self.stop=QPushButton('Cancel running job');self.stop.setEnabled(False);self.stop.clicked.connect(self.cancel);row.addWidget(self.stop);self.button(row,'Play last WAV',self.play);self.button(row,'Stop playback',self.stop_play);self.button(row,'Open last output',self.open_last);self.button(row,'Save log',self.save_log);v.addLayout(row)
@@ -229,7 +232,9 @@ class Window(QMainWindow, Studio):
         outputs=[Path(x['output']) for x in j.get('jobs',[])] or ([Path(output)] if output else [])
         if any(p.exists() for p in outputs) and QMessageBox.question(self,'Overwrite files','One or more output files already exist. Overwrite?')!=QMessageBox.Yes:return
         fd,p=tempfile.mkstemp(suffix='.json',prefix='toucan-',dir=DATA);os.close(fd);self.jobfile=Path(p);self.active_kind=kind;self.pause_file=self.jobfile.with_suffix('.pause');j['pause_file']=str(self.pause_file);self.pause_btn.setEnabled(kind in ('book_create','book_resume') and not j.get('import_only'));self.jobfile.write_text(json.dumps(j,ensure_ascii=False),encoding='utf-8')
-        self.process=QProcess(self);self.process.setProcessChannelMode(QProcess.MergedChannels);env=QProcessEnvironment.systemEnvironment();env.insert('PYTHONUTF8','1');env.insert('PYTHONUNBUFFERED','1');env.insert('TOUCAN_DATA',str(DATA));self.process.setProcessEnvironment(env);self.process.readyReadStandardOutput.connect(self.read_log);self.process.finished.connect(self.finished);self.process.errorOccurred.connect(self.process_error)
+        self.process=QProcess(self);self.process.setProcessChannelMode(QProcess.MergedChannels);env=QProcessEnvironment.systemEnvironment();env.insert('PYTHONUTF8','1');env.insert('PYTHONUNBUFFERED','1');env.insert('TOUCAN_DATA',str(DATA));
+        for key in THREAD_ENV:env.insert(key,str(j['threads']))
+        self.process.setProcessEnvironment(env);self.process.readyReadStandardOutput.connect(self.read_log);self.process.finished.connect(self.finished);self.process.errorOccurred.connect(self.process_error)
         exe=Path(sys.executable); console=exe.with_name('python.exe') if exe.name.lower()=='pythonw.exe' else exe
         self.log.appendPlainText('\n=== '+kind+' ===');self.status.setText('Running '+kind);self.stop.setEnabled(True);self.process.start(str(console),['-u',str(ROOT/'worker.py'),str(self.jobfile)])
     def read_log(self):

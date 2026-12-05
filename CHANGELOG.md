@@ -1,5 +1,10 @@
 # 3.0.0 — 7KL Audiobook TTS
 
+## 4.2.1
+- Adjustable CPU threads up to detected logical processors; remembered setting and All CPU threads shortcut.
+- Remove obsolete CUDA builder, retired Toucan pack generator and training example; reuse a single source logo.
+- Remove duplicate installed binary payloads after successful Windows setup while retaining corresponding sources and required license notices.
+
 ## 4.2.0
 - Preserve every extracted non-whitespace character and record source/script integrity.
 - Render short clauses with signal checks and bounded retries; optional matching eSpeak backup.

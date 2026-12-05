@@ -94,7 +94,7 @@ try {
         Run $py @('-c',"from PyQt5.QtWidgets import QApplication;from desktop import Window;app=QApplication([]);w=Window();assert len(w.langs)>10;import importlib.util;assert importlib.util.find_spec('torch') is None")
     } finally { Pop-Location }
     Remove-Item Env:QT_QPA_PLATFORM -ErrorAction SilentlyContinue
-    # Inventory installed wheels for downstream license review; no binary release is automatically published.
+    # Inventory installed wheels for downstream license review.
     $env:SEVENKL_STAGE=$Stage
     Run $py @('-c',"import importlib.metadata as m,json,os;from pathlib import Path;Path(os.environ['SEVENKL_STAGE'],'dependencies.json').write_text(json.dumps([{'name':d.metadata.get('Name'),'version':d.version,'license':d.metadata.get('License'),'license_expression':d.metadata.get('License-Expression')} for d in m.distributions()],indent=2),encoding='utf-8')")
     # Online setup downloads dependencies locally, then installs the checked stage without compiling another EXE.
@@ -107,9 +107,19 @@ try {
         }
         Get-ChildItem -LiteralPath $Stage | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $target -Recurse -Force }
         if (!(Test-Path (Join-Path $target 'runtime\pythonw.exe'))) { throw 'Installed runtime not found' }
+        # Retain the original source archives, license notices and manifests.
+        # Discard only the now-installed duplicate binary payloads in bootstrap.
+        foreach ($name in @('runtime','wheels','voices')) {
+            $duplicate=Join-Path $Root "vendor\$name"
+            if (Test-Path -LiteralPath $duplicate) { Remove-Item -LiteralPath $duplicate -Recurse -Force -ErrorAction SilentlyContinue }
+        }
         Remove-Item -Recurse -Force $Stage,$Cache -ErrorAction SilentlyContinue
         Write-Host "SUCCESS: $target" -ForegroundColor Green
         return
+    }
+    # Local full-installer builds also retain supplied corresponding sources.
+    if (Test-Path (Join-Path $Root 'vendor\sources')) {
+        Copy-Item -Recurse (Join-Path $Root 'vendor\sources') (Join-Path $Stage 'ThirdPartySources')
     }
     # Install Inno Setup locally if missing; compiler creates a single self-extracting EXE.
     $iscc=Join-Path $Cache 'inno\ISCC.exe'

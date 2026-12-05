@@ -28,7 +28,7 @@ flock 9
 revision="$(cd "$source_dir" && { sha256sum ./*.py launch.sh; if [[ -f vendor/manifest.json ]]; then sha256sum vendor/manifest.json; fi; } | sha256sum | cut -c1-16)"
 app="$base/app-$revision"
 mkdir -p "$app"
-cp -f "$source_dir"/*.py "$source_dir/7kl.svg" "$source_dir"/LICENSE "$source_dir"/NOTICE.md "$source_dir"/THIRD_PARTY.md "$source_dir"/UPSTREAM-LICENSE.txt "$app/"
+cp -f "$source_dir"/*.py "$source_dir/7kl.svg" "$source_dir"/LICENSE "$source_dir"/NOTICE.md "$source_dir"/THIRD_PARTY.md "$source_dir"/UPSTREAM-LICENSE.txt "$source_dir"/README.md "$app/"
 if [[ ! -x "$base/tools/uv" ]]; then
   t="$(mktemp -d)"
   if [[ -f "$source_dir/vendor/runtime/uv-x86_64-unknown-linux-gnu.tar.gz" ]]; then
