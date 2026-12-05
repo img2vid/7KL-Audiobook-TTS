@@ -1,0 +1,45 @@
+name: Windows online installers
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        compute: [CPU, CUDA]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile online installer from tracked source
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $src = Join-Path $env:RUNNER_TEMP '7kl-source'
+          $zip = Join-Path $env:RUNNER_TEMP '7kl-source.zip'
+          git archive --format=zip --output="$zip" HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'git archive failed' }
+          Expand-Archive -LiteralPath $zip -DestinationPath $src -Force
+          $dist = Join-Path $PWD 'dist'
+          New-Item -ItemType Directory -Force $dist | Out-Null
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $iscc)) {
+            choco install innosetup --version=6.5.4 --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'Inno Setup installation failed' }
+          }
+          if (!(Test-Path $iscc)) { throw 'Inno Setup compiler missing' }
+          & $iscc "/DSourceRoot=$src" "/DDist=$dist" "/DCompute=${{ matrix.compute }}" "$PWD\online-installer.iss"
+          if ($LASTEXITCODE -ne 0) { throw 'Inno Setup compilation failed' }
+          $exe = Join-Path $dist "7KL-Audiobook-TTS-${{ matrix.compute }}-Online-Setup.exe"
+          if (!(Test-Path $exe)) { throw 'Installer missing' }
+          (Get-FileHash -Algorithm SHA256 $exe).Hash | Set-Content "$exe.sha256.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: 7KL-Audiobook-TTS-${{ matrix.compute }}-Online-Setup
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 30

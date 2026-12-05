@@ -1,4 +1,4 @@
-param([ValidateSet('CPU','CUDA')][string]$Compute='CPU')
+param([ValidateSet('CPU','CUDA')][string]$Compute='CPU', [string]$InstallTo='')
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12
@@ -91,6 +91,19 @@ try {
     # Inventory installed wheels for downstream license review; no binary release is automatically published.
     $env:SEVENKL_STAGE=$Stage
     Run $py @('-c',"import importlib.metadata as m,json,os;from pathlib import Path;Path(os.environ['SEVENKL_STAGE'],'dependencies.json').write_text(json.dumps([{'name':d.metadata.get('Name'),'version':d.version,'license':d.metadata.get('License'),'license_expression':d.metadata.get('License-Expression')} for d in m.distributions()],indent=2),encoding='utf-8')")
+    # Online setup downloads dependencies locally, then installs the checked stage without compiling another EXE.
+    if ($InstallTo) {
+        $target=[IO.Path]::GetFullPath($InstallTo)
+        if ($target.TrimEnd('\') -ne (Split-Path $Root -Parent).TrimEnd('\')) { throw 'InstallTo must be the parent of the bootstrap directory.' }
+        foreach ($name in @('runtime','upstream','espeak')) {
+            $old=Join-Path $target $name
+            if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Recurse -Force }
+        }
+        Get-ChildItem -LiteralPath $Stage | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $target -Recurse -Force }
+        if (!(Test-Path (Join-Path $target 'runtime\pythonw.exe'))) { throw 'Installed runtime not found' }
+        Write-Host "SUCCESS: $target" -ForegroundColor Green
+        return
+    }
     # Install Inno Setup locally if missing; compiler creates a single self-extracting EXE.
     $iscc=Join-Path $Cache 'inno\ISCC.exe'
     if (!(Test-Path $iscc)) {
