@@ -25,8 +25,6 @@ Go to **[Releases](https://github.com/img2vid/7KL-Audiobook-TTS/releases)**, ope
 | Other Linux distributions | **.AppImage** |
 | Linux with Flatpak | **.flatpak** |
 
-**Not sure? Choose CPU.** No Vulkan is required. An NVIDIA GT 730 is not supported by the CUDA edition.
-
 > **Preview release:** Package builds are automated, but actual narration on every computer and every language has not been verified. The first setup still needs internet access for remaining dependencies. Core speech models and selected dependencies are included. Allow at least 15–30 GB of free disk space for installation, caches and temporary files.
 
 ## 🎧 What can I do with it?
