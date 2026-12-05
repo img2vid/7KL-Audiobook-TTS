@@ -54,6 +54,13 @@ class QualityTests(unittest.TestCase):
             self.assertFalse(a.segment_path(folder,2).exists())
             self.assertEqual(a.status(folder)['done'],a.status(folder)['total']-1)
             self.assertEqual(a.status(folder)['exports'],a.status(folder)['parts']-1)
+    def test_encoded_silence_same_duration(self):
+        with tempfile.TemporaryDirectory() as t:
+            root=Path(t);src=root/'source.wav';mp3=root/'silent.mp3'
+            signal=tone(3);a.write_segment(src,np.zeros(len(signal),dtype=np.float32))
+            a.ffmpeg(['-i',src,'-c:a','libmp3lame',mp3])
+            self.assertTrue(a.export_valid(mp3,len(signal)))
+            self.assertFalse(a.export_valid(mp3,len(signal),lambda:iter([(signal*32767).astype('<i2').tobytes()])))
     def test_export_silence_comparison(self):
         with tempfile.TemporaryDirectory() as t:
             path=Path(t)/'test.wav';signal=tone(3)

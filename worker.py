@@ -278,16 +278,31 @@ def run(j):
         return
     if kind=='synth':
         import numpy as np
+        from audiobook import wav_frames
         synth=make_synth(j,j.get('threads',2))
+        limit,attempts=nq.quality_options(j)
         for item in j['jobs']:
             out=Path(item['output']);out.parent.mkdir(parents=True,exist_ok=True);tmp=out.with_suffix('.partial')
+            expected=0
             try:
                 with wave.open(str(tmp),'wb') as w:
                     w.setparams((1,2,24000,0,'NONE','not compressed'))
                     for i,text in enumerate(chunks(item['text'],int(j['chunk']))):
                         if shutil.disk_usage(out.parent).free<128*1024**2:raise OSError('Low disk space')
-                        if i:w.writeframes(b'\0\0'*round(float(j['gap'])*24000))
-                        w.writeframes((synth(text)*32767).astype('<i2').tobytes())
+                        if i:
+                            gap=round(float(j['gap'])*24000);w.writeframes(b'\0\0'*gap);expected+=gap
+                        # Check quantized PCM before appending. Never append an unsuccessful attempt.
+                        for attempt in range(min(3,attempts)):
+                            try:
+                                samples=synth(text)
+                                pcm=(np.clip(samples,-1,1)*32767).astype('<i2')
+                                if nq.has_speech(text):nq.checked_speech(pcm.astype(np.float32)/32768,text,trim=False,max_gap=limit,strict_edges=True)
+                                break
+                            except nq.SpeechQualityError as exc:
+                                print(f'Batch chunk {i+1}: retry {attempt+1}: {exc}',flush=True)
+                                if attempt+1==min(3,attempts):raise
+                        w.writeframes(pcm.tobytes());expected+=len(pcm)
+                if not expected or wav_frames(tmp)!=expected:raise OSError('Batch WAV incomplete; output not replaced')
                 os.replace(tmp,out)
             finally:tmp.unlink(missing_ok=True)
             print('Saved:',out,flush=True)

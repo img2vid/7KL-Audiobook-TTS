@@ -413,7 +413,14 @@ def merge_book(folder):
                     end=cursor+frames;f.write(f"[CHAPTER]\nTIMEBASE=1/{RATE}\nSTART={cursor}\nEND={end}\ntitle={esc(part_title(c,part))}\n");cursor=end
             def blocks():
                 for part in parts:yield from pcm_blocks(c,folder,part,gap)
-            encode_pcm(blocks(),['-f','ffmetadata','-i',meta,'-map','0:a','-map_metadata','1','-map_chapters','1','-c:a','aac','-b:a',f"{cfg['bitrate']}k",'-f','mp4',tmp])
-            if not export_valid(tmp,sum(lengths),blocks):raise OSError('Merged audio failed duration/decode validation')
-            dest=out/'Audiobook.m4b';os.replace(tmp,dest);print('Merged:',dest,flush=True)
+            for attempt in range(3):
+                try:
+                    encode_pcm(blocks(),['-f','ffmetadata','-i',meta,'-map','0:a','-map_metadata','1','-map_chapters','1','-c:a','aac','-b:a',f"{cfg['bitrate']}k",'-f','mp4',tmp])
+                    if not export_valid(tmp,sum(lengths),blocks):raise OSError('Merged audio failed duration/decode/silence validation')
+                    dest=out/'Audiobook.m4b';os.replace(tmp,dest);print('Merged:',dest,flush=True)
+                    break
+                except OSError as exc:
+                    print(f'Merged export retry {attempt+1}/3: {exc}',flush=True)
+                    tmp.unlink(missing_ok=True)
+                    if attempt==2:raise
         finally:meta.unlink(missing_ok=True);tmp.unlink(missing_ok=True)
