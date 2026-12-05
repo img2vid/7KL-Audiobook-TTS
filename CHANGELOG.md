@@ -13,3 +13,5 @@
 - Project integrity report, size/free-space statistics, full/database-only ZIP backups.
 - Pin eSpeak 1.52.0 MSI and validate SHA256; retain uv --no-bin and private-runtime --break-system-packages fixes.
 - Existing project database schema retained with additive tables for review and part titles. Retain original data directory for backward access.
+
+- Explicit lowest-confidence script/region fallback for entries without related trained tags. Real model checks found 239 trained tags and 5,212 related/direct catalog entries.

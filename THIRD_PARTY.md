@@ -4,3 +4,5 @@ The release packages contain original Piper 1.3.0 and CPU ONNX Runtime 1.20.1 wh
 
 ## 4.1 Extended pronunciation
 The language catalog joins IMS-Toucan language names (Apache-2.0) and Glottolog 5.4 classification/names (CC BY 4.0); full CC BY terms and provenance in language_catalog_data.py; original Apache license in UPSTREAM-LICENSE.txt. Transphone's model architecture is reimplemented using NumPy only; MIT code notice in wide_languages.py. Its original 042801_base model is an optional direct download from the author's release; it is not bundled or mirrored because separate pretrained-weight redistribution terms have not been independently confirmed. Unidecode 1.3.8 is installed from its original provider, not repackaged. All extended voices are approximate and do not imply native acoustic support.
+
+The optional original checkpoint SHA-256 is pinned to 370dc3d7d550c2272e798ee89bd0181cc318dcf4391cc50d622384e61a703648 after CI download. No original checkpoint is distributed by this repository. Macroarea metadata in language_regions.py is derived from Glottolog 5.4 (CC BY 4.0).

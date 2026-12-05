@@ -43,5 +43,24 @@ class WideTests(unittest.TestCase):
             print('G2P Bengali:',m.word('বাংলা',related),flush=True)
             reachable=sum(bool(w.nearest(code,m.tags,1)) for code in w.CATALOG)
             print('Related or trained G2P coverage:',reachable,'/',len(w.CATALOG),flush=True)
-            self.assertGreater(reachable,1000)
+            self.assertGreater(reachable,5000)
+            self.assertNotIn('torch',__import__('sys').modules)
+            if os.environ.get('SEVENKL_TEST_PIPER_BRIDGE')=='1':self.real_piper_bridge(Path(t))
+    def real_piper_bridge(self,folder):
+        from unittest.mock import patch
+        import worker
+        worker.download_voice(worker.DEFAULT_VOICE,folder/'voices',revision='v1.0.0')
+        with patch.object(worker,'DATA',folder):
+            cfg={'engine':'piper','piper_voice':worker.DEFAULT_VOICE,'target':'ben','language_mode':'transphone','lang':'bn','duration':1,'chunk':150}
+            x=worker.make_synth(cfg,1)('বাংলা')
+            self.assertGreater(len(x),1000);self.assertGreater(np.std(x),.001)
+            print('Real Bengali G2P-to-Piper waveform:',len(x),'samples',flush=True)
+            cfg.update(target='spa',language_mode='hybrid',lang='es')
+            x=worker.make_synth(cfg,1)('Hola mundo.')
+            self.assertGreater(len(x),1000);self.assertGreater(np.std(x),.001)
+            print('Real Spanish eSpeak-to-Piper waveform:',len(x),'samples',flush=True)
+            cfg.update(target='eng',language_mode='custom')
+            x=worker.make_synth(cfg,1)('hɛloʊ')
+            self.assertGreater(len(x),1000);self.assertGreater(np.std(x),.001)
+            print('Real custom IPA-to-Piper waveform:',len(x),'samples',flush=True)
 if __name__=='__main__':unittest.main()

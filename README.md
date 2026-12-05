@@ -26,16 +26,17 @@ For other languages, open **Models & tools**, disable offline mode, refresh the 
 
 ## 🌍 Extended language support
 
-Choose a target language in **Speech & batch**. Search 7,988 language entries, including all 7,225 original Toucan entries. Piper is still the default engine.
+Choose a target language in **Speech & batch**. Search 7,988 language entries, including all 7,225 original Toucan entries. Piper is still the default engine. The actual optional checkpoint has 239 trained tags; tests found 5,212 catalog entries with a direct or related G2P tag (not native speech voices).
 
 | Pronunciation mode | How it works |
 |---|---|
 | **native** | Matching Piper voice or native eSpeak pronunciation |
 | **hybrid** | eSpeak pronunciation through Piper, or an explicitly selected surrogate language |
 | **transphone** | Experimental pronunciation through the optional CPU-only G2P model, then Piper |
+| **transphone-wide** | Additionally permit script/region-based unrelated surrogates when no related tag exists; lowest confidence |
 | **custom** | Your own IPA pronunciation dictionary/rules, or raw IPA input |
 
-For Transphone, disable offline mode and click **Download extended pronunciation model** under Models & tools. It downloads the original approximately 80 MiB model directly from the author's GitHub release. The NumPy inference reader does not need PyTorch. For untrained languages, the app selects a related trained tag using Glottolog ancestry, or accepts a manually selected trained tag. This is a simplified approximation, not the original ten-model Transphone ensemble or native TTS. If no related tag is available, supply one yourself or use custom rules. Unknown phonemes may require a different Piper voice or custom corrections. Try a short sample before rendering a book.
+For Transphone, disable offline mode and click **Download extended pronunciation model** under Models & tools. It downloads the original approximately 80 MiB model directly from the author's GitHub release. The NumPy inference reader does not need PyTorch. For untrained languages, the app selects a related trained tag using Glottolog ancestry, or accepts a manually selected trained tag. This is a simplified approximation, not the original ten-model Transphone ensemble or native TTS. If no related tag is available, supply one yourself, explicitly choose transphone-wide (script/region fallback, potentially unintelligible), or use custom rules. Unknown phonemes may require a different Piper voice or custom corrections. Try a short sample before rendering a book.
 
 The catalog also includes languages without usable written text or acoustic resources. Inclusion is not a claim of validated speech, intelligibility or native pronunciation. Additional voice downloads retain their own model cards. Save an example JSON rules file from Models & tools; custom mode uses raw IPA when no file is supplied. Extended pronunciation is optional and may be slower than native Piper on old PCs.
 
