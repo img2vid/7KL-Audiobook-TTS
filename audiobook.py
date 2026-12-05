@@ -176,20 +176,63 @@ def ffmpeg(args):
     import imageio_ffmpeg
     subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(),'-hide_banner','-loglevel','error','-nostdin','-y',*map(str,args)],check=True)
 
-def export_valid(path,expected_frames):
-    """Decode compressed audio incrementally and reject gross truncation/corruption."""
+def fixed_pcm_windows(blocks,size=12000):
+    """Bounded memory; keep 250 ms windows aligned across source and decoded PCM."""
+    pending=bytearray()
+    for block in blocks:
+        pending.extend(block)
+        while len(pending)>=size:
+            yield bytes(pending[:size]);del pending[:size]
+    if pending:yield bytes(pending)
+
+def compare_pcm(source,decoded):
+    """Detect newly introduced silent windows. Intentional source pauses are allowed."""
+    import numpy as np,itertools
+    missing=0;longest=0;n=0
+    for expected,actual in itertools.zip_longest(fixed_pcm_windows(source),fixed_pcm_windows(decoded),fillvalue=b''):
+        n+=len(actual)
+        def rms(data):
+            if not data:return 0.
+            x=np.frombuffer(data[:len(data)//2*2],dtype='<i2').astype(np.float32)/32768
+            return float(np.sqrt(np.mean(x*x))) if x.size else 0.
+        if rms(expected)>.012 and rms(actual)<.004:missing+=1;longest=max(longest,missing)
+        else:missing=0
+    return n//2,longest
+
+def export_valid(path,expected_frames,reference=None):
+    """Validate duration and optionally compare decoded PCM with original narration.
+    A run of three missing 250ms windows is rejected. This is a silence test,
+    not a word-recognition or codec-quality test.
+    """
     if not path.is_file() or path.stat().st_size<=0:return False
-    if path.suffix.lower()=='.wav':return wav_frames(path)==expected_frames
+    if path.suffix.lower()=='.wav':
+        if wav_frames(path)!=expected_frames:return False
+        if reference is None:return True
+        try:
+            with wave.open(str(path),'rb') as w:
+                def blocks():
+                    while True:
+                        data=w.readframes(65536)
+                        if not data:break
+                        yield data
+                n,missing=compare_pcm(reference(),blocks())
+                return n==expected_frames and missing<3
+        except (OSError,ValueError,wave.Error,EOFError):return False
     import imageio_ffmpeg
     try:
         with subprocess.Popen([imageio_ffmpeg.get_ffmpeg_exe(),'-v','error','-xerror','-nostdin','-i',str(path),'-map','0:a:0','-ac','1','-ar',str(RATE),'-f','s16le','-'],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL) as process:
-            n=0
-            while True:
-                data=process.stdout.read(131072)
-                if not data:break
-                n+=len(data)
-            return process.wait()==0 and abs(n//2-expected_frames)<=max(2400,int(expected_frames*.001))
-    except OSError:return False
+            def decoded():
+                while True:
+                    data=process.stdout.read(131072)
+                    if not data:break
+                    yield data
+            try:
+                if reference is None:n=sum(len(x) for x in decoded())//2;missing=0
+                else:n,missing=compare_pcm(reference(),decoded())
+            except BaseException:
+                process.kill();process.wait();raise
+            return process.wait()==0 and missing<3 and abs(n-expected_frames)<=max(2400,int(expected_frames*.001))
+    except (OSError,ValueError):return False
 
 def pcm_blocks(c,folder,part,gap):
     """Stream exact frames in original segment order; no compressed-audio concat."""
@@ -234,26 +277,34 @@ def export_part(c,folder,part,cfg):
     fmt=cfg['format'];name=f'Part-{part:05d}.{fmt}';dest=out/name
     old=c.execute('SELECT filename,frames FROM exports WHERE part=?',(part,)).fetchone()
     expected=expected_part(c,part,cfg)
-    if old and old['filename']==name and old['frames']==expected and export_valid(dest,expected):
+    gap=b'\0\0'*int(float(cfg['gap'])*RATE)
+    def reference():return pcm_blocks(c,folder,part,gap)
+    # Compare with original PCM even when a damaged export has the correct duration.
+    if old and old['filename']==name and old['frames']==expected and export_valid(dest,expected,reference):
         if not (out/'playlist.m3u8').exists():playlist(c,folder)
         return
     encoded=out/f'.part-{part:05d}.tmp.{fmt}'
-    gap=b'\0\0'*int(float(cfg['gap'])*RATE)
-    try:
-        blocks=pcm_blocks(c,folder,part,gap)
-        if fmt=='wav':
-            with wave.open(str(encoded),'wb') as w:
-                w.setparams((1,2,RATE,0,'NONE','not compressed'))
-                for block in blocks:w.writeframesraw(block)
-        else:
-            codec={'mp3':['-c:a','libmp3lame'],'m4b':['-c:a','aac','-f','mp4'],'flac':['-c:a','flac'],'ogg':['-c:a','libvorbis'],'opus':['-c:a','libopus','-f','opus']}[fmt]
-            encode_pcm(blocks,[*codec,*([] if fmt=='flac' else ['-b:a',f"{cfg['bitrate']}k"]),'-metadata',f"title={cfg['title']} — {part_title(c,part)}",'-metadata',f"artist={cfg['author']}",'-metadata',f"album={cfg.get('album') or cfg['title']}",'-metadata',f"composer={cfg.get('narrator','')}",'-metadata',f"comment={cfg.get('description','')}",'-metadata',f"genre={cfg.get('genre','Audiobook')}",'-metadata',f"date={cfg.get('year','')}",encoded])
-        if not export_valid(encoded,expected):raise OSError('Encoded audio failed duration/decode validation')
-        os.replace(encoded,dest)
-        if old and old['filename']!=name:(out/old['filename']).unlink(missing_ok=True)
-        c.execute('INSERT OR REPLACE INTO exports VALUES(?,?,?)',(part,name,expected));c.commit();playlist(c,folder)
-        print('Exported:',dest,flush=True)
-    finally:encoded.unlink(missing_ok=True)
+    if old:_invalidate_part(c,folder,part);c.commit()
+    for attempt in range(3):
+        try:
+            blocks=pcm_blocks(c,folder,part,gap)
+            if fmt=='wav':
+                with wave.open(str(encoded),'wb') as w:
+                    w.setparams((1,2,RATE,0,'NONE','not compressed'))
+                    for block in blocks:w.writeframesraw(block)
+            else:
+                codec={'mp3':['-c:a','libmp3lame'],'m4b':['-c:a','aac','-f','mp4'],'flac':['-c:a','flac'],'ogg':['-c:a','libvorbis'],'opus':['-c:a','libopus','-f','opus']}[fmt]
+                encode_pcm(blocks,[*codec,*([] if fmt=='flac' else ['-b:a',f"{cfg['bitrate']}k"]),'-metadata',f"title={cfg['title']} — {part_title(c,part)}",'-metadata',f"artist={cfg['author']}",'-metadata',f"album={cfg.get('album') or cfg['title']}",'-metadata',f"composer={cfg.get('narrator','')}",'-metadata',f"comment={cfg.get('description','')}",'-metadata',f"genre={cfg.get('genre','Audiobook')}",'-metadata',f"date={cfg.get('year','')}",encoded])
+            if not export_valid(encoded,expected,reference):raise OSError('Encoded audio failed duration/decode/silence validation')
+            os.replace(encoded,dest)
+            if old and old['filename']!=name:(out/old['filename']).unlink(missing_ok=True)
+            c.execute('INSERT OR REPLACE INTO exports VALUES(?,?,?)',(part,name,expected));c.commit();playlist(c,folder)
+            print('Exported:',dest,flush=True)
+            return
+        except OSError as exc:
+            print(f'Export retry {attempt+1}/3 for part {part}: {exc}',flush=True)
+            if attempt==2:raise
+        finally:encoded.unlink(missing_ok=True)
 
 def playlist(c,folder):
     out=Path(folder)/'audio';tmp=out/'playlist.tmp';dest=out/'playlist.m3u8'
@@ -363,6 +414,6 @@ def merge_book(folder):
             def blocks():
                 for part in parts:yield from pcm_blocks(c,folder,part,gap)
             encode_pcm(blocks(),['-f','ffmetadata','-i',meta,'-map','0:a','-map_metadata','1','-map_chapters','1','-c:a','aac','-b:a',f"{cfg['bitrate']}k",'-f','mp4',tmp])
-            if not export_valid(tmp,sum(lengths)):raise OSError('Merged audio failed duration/decode validation')
+            if not export_valid(tmp,sum(lengths),blocks):raise OSError('Merged audio failed duration/decode validation')
             dest=out/'Audiobook.m4b';os.replace(tmp,dest);print('Merged:',dest,flush=True)
         finally:meta.unlink(missing_ok=True);tmp.unlink(missing_ok=True)

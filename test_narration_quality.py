@@ -54,6 +54,18 @@ class QualityTests(unittest.TestCase):
             self.assertFalse(a.segment_path(folder,2).exists())
             self.assertEqual(a.status(folder)['done'],a.status(folder)['total']-1)
             self.assertEqual(a.status(folder)['exports'],a.status(folder)['parts']-1)
+    def test_export_silence_comparison(self):
+        with tempfile.TemporaryDirectory() as t:
+            path=Path(t)/'test.wav';signal=tone(3)
+            raw=(signal*32767).astype('<i2').tobytes()
+            a.write_segment(path,np.zeros(len(signal),dtype=np.float32))
+            self.assertTrue(a.export_valid(path,len(signal)))
+            self.assertFalse(a.export_valid(path,len(signal),lambda:iter([raw])))
+            a.write_segment(path,signal)
+            self.assertTrue(a.export_valid(path,len(signal),lambda:iter([raw])))
+            planned=np.concatenate([tone(1),np.zeros(4*24000),tone(1)])
+            a.write_segment(path,planned)
+            self.assertTrue(a.export_valid(path,len(planned),lambda:iter([(planned*32767).astype('<i2').tobytes()])))
     def test_repair_and_integrity(self):
         with tempfile.TemporaryDirectory() as t:
             root=Path(t);folder=root/'book';folder.mkdir();src=root/'text.txt';src.write_text(MOBY,encoding='utf-8')

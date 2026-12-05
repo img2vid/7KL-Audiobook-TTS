@@ -1,5 +1,10 @@
 # 3.0.0 — 7KL Audiobook TTS
 
+## 4.2.2
+- Always-on phrase, saved WAV and pre-export silence checks; repeat failed phrases and regenerate affected segments automatically on Resume.
+- Adjustable silence limit and retry budget; retain checkpoints on persistent failure.
+- Compare decoded exports with original PCM to catch introduced silence and retry failed encoding; keep intentional gaps.
+
 ## 4.2.1
 - Adjustable CPU threads up to detected logical processors; remembered setting and All CPU threads shortcut.
 - Remove obsolete CUDA builder, retired Toucan pack generator and training example; reuse a single source logo.

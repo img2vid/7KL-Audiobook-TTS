@@ -102,9 +102,8 @@ def np_espeak_checked(text,cfg):
     pieces=list(nq.split_preserving(text,min(120,int(cfg.get('chunk',150))),clauses=True))
     if not pieces:raise ValueError('Empty narration text')
     gap,attempts=nq.quality_options(cfg)
-    def render_all(text):
-        return np.concatenate([nq.render_checked(piece,lambda s:espeak_audio(nq.spoken_text(s),cfg),attempts=attempts,max_gap=gap) for piece in nq.split_preserving(text,min(120,int(cfg.get('chunk',150))),clauses=True)])
-    return nq.checked_speech(render_all(text),text,max_gap=gap,strict_edges=True)
+    result=np.concatenate([nq.render_checked(piece,lambda s:espeak_audio(nq.spoken_text(s),cfg),attempts=attempts,max_gap=gap) for piece in pieces])
+    return nq.checked_speech(result,text,max_gap=gap,strict_edges=True)
 
 THREAD_ENV=('OMP_NUM_THREADS','OPENBLAS_NUM_THREADS','MKL_NUM_THREADS','NUMEXPR_NUM_THREADS','BLIS_NUM_THREADS')
 def available_threads():

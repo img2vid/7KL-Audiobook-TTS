@@ -13,7 +13,7 @@
 | Fedora | .rpm |
 | Other Linux | .AppImage or .flatpak |
 
-Choose the **4.2.1 Piper CPU** preview. The older Toucan/CUDA releases are historical versions. No GPU, Vulkan, CUDA, PyTorch or neural training is required.
+Choose the **4.2.2 Piper CPU** preview. The older Toucan/CUDA releases are historical versions. No GPU, Vulkan, CUDA, PyTorch or neural training is required.
 
 ## Make an audiobook
 
@@ -72,3 +72,7 @@ For an existing project:
 5. Resume and check a short sample. The export now streams ordered original audio into the encoder and verifies decoded duration; M4B merges encode original segments once.
 
 The exact opening paragraph of *Moby-Dick* by Herman Melville is included as a public-domain regression fixture. The checks cannot verify spoken words or guarantee flawless pronunciation, especially with experimental extended languages.
+
+## Continuous silence repair (4.2.2)
+
+The silence detector is always on for Piper and eSpeak narration. In Speech & batch, set **Unexpected silence limit** (default 1.0 seconds; range 0.6–2.0) and **Automatic retries per phrase** (default 5; range 1–20). The engine retries a defective phrase, splits it at safe boundaries if needed, and retries the whole saved segment if its final WAV still fails. Resume automatically scans existing segments, keeps healthy ones, and regenerates suspect ones. Each part is scanned again before export. The decoded output is compared to the original PCM to detect new silent gaps; intentionally configured inter-segment pauses are retained. Failed exports are retried up to three times. If the repair budget is exhausted, the job stops and the affected segment stays pending; Resume retries it. No failed segment is counted as complete. More aggressive thresholds may flag natural pauses or slow speech; the checks do not verify individual spoken words. Optional eSpeak backup remains opt-in. Existing projects use the current quality preferences when resumed, while keeping their saved voice settings.
