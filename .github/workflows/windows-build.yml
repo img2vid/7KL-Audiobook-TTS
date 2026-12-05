@@ -1,0 +1,19 @@
+name: Windows local-installer validation
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build CPU installer (validation only)
+        shell: powershell
+        run: ./build.ps1 -Compute CPU
+      - name: Upload build log only, not third-party binaries
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-build-log
+          path: build.log

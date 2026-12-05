@@ -1,0 +1,22 @@
+# Third-party dependencies and distribution policy
+
+The GitHub-ready source archive contains the new wrapper code, tests and build scripts only, plus license and attribution files. It does not ship dependency wheels, third-party binaries, model weights, or upstream code. The build downloads them for local installation.
+
+| Component | Source / licensing information |
+|---|---|
+| IMS-Toucan | https://github.com/DigitalPhonetics/IMS-Toucan — Apache-2.0; original license and notices included in local build |
+| PyQt5 | https://www.riverbankcomputing.com/software/pyqt/license — GPLv3/commercial; this wrapper uses GPLv3 |
+| Qt | https://www.qt.io/licensing/ — terms depend on modules/distribution |
+| eSpeak NG | https://github.com/espeak-ng/espeak-ng/tree/1.52.0 — GPL-3.0-or-later; pinned official MSI; retain licenses |
+| FFmpeg via imageio-ffmpeg | https://github.com/imageio/imageio-ffmpeg and https://ffmpeg.org/legal.html — exact binary configuration determines obligations (may include GPL components) |
+| PyTorch / torchaudio | https://github.com/pytorch/pytorch and https://github.com/pytorch/audio — original notices and third-party terms |
+| uv | https://github.com/astral-sh/uv — Apache-2.0/MIT |
+| CPython | https://www.python.org/downloads/ and https://github.com/astral-sh/python-build-standalone — original Python and bundled dependency terms |
+| Inno Setup | https://jrsoftware.org/files/is/license.txt — compiler terms and runtime notices |
+| Toucan models | https://huggingface.co/Flux9665/ToucanTTS — model card Apache-2.0; auxiliary assets have separate terms |
+| SpeechBrain model | https://huggingface.co/speechbrain/spkrec-ecapa-voxceleb — consult model card |
+| Silero VAD | https://github.com/snakers4/silero-vad — consult pinned/current code and model license |
+
+## Public binary releases: required manual review
+
+Do not upload the generated EXE to a public GitHub Release merely because the source is GPL-compatible. The local installer contains many third-party wheels and binaries. Before redistributing it, inventory the actual installed versions (`dependencies.json` in stage), retain all required license and copyright notices, inspect the FFmpeg binary build configuration and license, provide complete corresponding source (including build scripts and modifications) for GPL components where required, satisfy applicable LGPL relinking/source obligations and other dependency-specific terms, and check the NVIDIA CUDA runtime redistribution conditions if using CUDA. Preserve third-party license files and the original upstream README/LICENSE. This is not a completed binary license audit. The source package is the recommended GitHub distribution until that review is complete. Model files are downloaded separately; do not upload model caches or recordings. No automated installer publishing is configured.

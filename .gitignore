@@ -1,0 +1,15 @@
+.build-cache/
+stage/
+dist/
+upstream/
+__pycache__/
+*.py[cod]
+*.log
+*.sqlite3
+*.pt
+*.wav
+*.mp3
+*.m4b
+*.zip
+.env
+.venv/

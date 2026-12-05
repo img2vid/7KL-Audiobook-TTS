@@ -1,0 +1,253 @@
+# SPDX-License-Identifier: GPL-3.0-only
+"""Disk-backed, restartable audiobook rendering. No torch dependency in project tools."""
+import contextlib, html.parser, json, os, posixpath, re, shutil, sqlite3, subprocess, wave, zipfile
+from pathlib import Path
+from urllib.parse import unquote
+import xml.etree.ElementTree as ET
+
+SCHEMA=1
+RATE=24000
+
+@contextlib.contextmanager
+def project_lock(folder):
+    folder=Path(folder); folder.mkdir(parents=True,exist_ok=True)
+    with (folder/'.lock').open('a+b') as f:
+        f.seek(0,2)
+        if not f.tell(): f.write(b'0'); f.flush()
+        f.seek(0)
+        if os.name=='nt':
+            import msvcrt
+            try: msvcrt.locking(f.fileno(),msvcrt.LK_NBLCK,1)
+            except OSError: raise RuntimeError('This audiobook project is open in another worker')
+        else:
+            import fcntl
+            try: fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            except OSError: raise RuntimeError('This audiobook project is open in another worker')
+        yield # file close releases lock even after process termination
+
+def connect(folder):
+    c=sqlite3.connect(str(Path(folder)/'book.sqlite3'),timeout=10)
+    c.row_factory=sqlite3.Row
+    return c
+
+def split_text(text,limit):
+    text=text.strip()
+    while len(text)>limit:
+        # Prefer sentence boundaries, then words, then an exact hard limit.
+        end=max((m.end() for m in re.finditer(r'[.!?。！？।؟…](?:[”’»\"\']?)(?:\s+|(?=[^\x00-\x7f])|$)',text[:limit])),default=0)
+        if end<limit//3:
+            end=max((m.end() for m in re.finditer(r'\s+',text[:limit])),default=0)
+        if end<limit//3:end=limit
+        # Avoid splitting a combining character where feasible.
+        import unicodedata
+        while end>1 and end<len(text) and unicodedata.category(text[end]).startswith('M'):end-=1
+        piece=text[:end].strip()
+        if piece:yield piece
+        text=text[end:].strip()
+    if text:yield text
+
+class HTMLText(html.parser.HTMLParser):
+    def __init__(self):super().__init__(convert_charrefs=True);self.parts=[];self.skip=0
+    def handle_starttag(self,tag,attrs):
+        if tag in ('script','style','head','svg'):self.skip+=1
+        if not self.skip and tag in ('p','div','br','li','h1','h2','h3','h4','section','blockquote','tr'):self.parts.append('\n')
+    def handle_endtag(self,tag):
+        if tag in ('script','style','head','svg') and self.skip:self.skip-=1
+        if not self.skip and tag in ('p','div','li','h1','h2','h3','h4','section','blockquote','tr'):self.parts.append('\n')
+    def handle_data(self,data):
+        if not self.skip:self.parts.append(data)
+    def text(self):return '\n'.join(x.strip() for x in ''.join(self.parts).splitlines() if x.strip())
+
+def sections(source,encoding='utf-8-sig'):
+    """Yield named, bounded source units; EPUB follows spine, PDF follows page order."""
+    p=Path(source);ext=p.suffix.lower()
+    if ext in ('.txt','.md'):
+        with p.open(encoding=encoding) as f:
+            pending='';n=0
+            while True:
+                block=f.read(32768)
+                if not block:
+                    if pending.strip():yield f'{p.stem} — block {n+1}',pending
+                    break
+                pending+=block
+                if len(pending)<32768:continue
+                cut=max(pending.rfind('\n',0,32768),pending.rfind(' ',0,32768))
+                if cut<16000:cut=32768
+                else:cut+=1
+                n+=1;yield f'{p.stem} — block {n}',pending[:cut];pending=pending[cut:]
+    elif ext in ('.srt','.vtt'):
+        with p.open(encoding=encoding) as f:
+            batch=[];n=0
+            for line in f:
+                t=line.strip()
+                if not t or t.isdigit() or '-->' in t or t.startswith('WEBVTT'):continue
+                batch.append(re.sub(r'<[^>]*>','',t))
+                if len(batch)>=200:n+=1;yield f'Subtitles {n}', '\n'.join(batch);batch=[]
+            if batch:yield f'Subtitles {n+1}', '\n'.join(batch)
+    elif ext=='.fb2':
+        with p.open('rb') as f:
+            batch=[];n=0
+            for _,e in ET.iterparse(f,events=('end',)):
+                if e.tag.split('}')[-1]=='p':
+                    batch.append(''.join(e.itertext()));e.clear()
+                    if len(batch)>=100:n+=1;yield f'Paragraph group {n}', '\n'.join(batch);batch=[]
+            if batch:yield f'Paragraph group {n+1}', '\n'.join(batch)
+    elif ext=='.pdf':
+        from pypdf import PdfReader
+        r=PdfReader(str(p))
+        if r.is_encrypted and not r.decrypt(''):raise ValueError('Password-protected PDF; unlock your copy first.')
+        for i,page in enumerate(r.pages,1):
+            t=page.extract_text() or ''
+            if not t.strip():print(f'Warning: page {i} has no extractable text; skipped (OCR not included).',flush=True)
+            yield f'Page {i}',t
+    elif ext=='.docx':
+        ns='{http://schemas.openxmlformats.org/wordprocessingml/2006/main}'
+        with zipfile.ZipFile(p) as z,z.open('word/document.xml') as f:
+            parts=[];n=0
+            for _,e in ET.iterparse(f,events=('end',)):
+                if e.tag==ns+'p':
+                    t=''.join(x.text or '' for x in e.iter(ns+'t'));parts.append(t);e.clear()
+                    if len(parts)>=100:
+                        n+=1;yield f'Paragraph group {n}','\n'.join(parts);parts=[]
+            if parts:yield f'Paragraph group {n+1}','\n'.join(parts)
+    elif ext=='.epub':
+        with zipfile.ZipFile(p) as z:
+            container=ET.fromstring(z.read('META-INF/container.xml'));opf=container.find('.//{*}rootfile').attrib['full-path'];root=ET.fromstring(z.read(opf))
+            manifest={x.attrib['id']:x.attrib for x in root.findall('.//{*}manifest/{*}item')}
+            for i,ref in enumerate(root.findall('.//{*}spine/{*}itemref'),1):
+                if ref.get('linear')=='no':continue
+                item=manifest[ref.attrib['idref']];href=unquote(item['href'].split('#')[0]);name=posixpath.normpath(posixpath.join(posixpath.dirname(opf),href))
+                if item.get('media-type') not in ('application/xhtml+xml','text/html'):continue
+                parser=HTMLText();parser.feed(z.read(name).decode('utf-8-sig'));yield f'Spine {i}: {Path(href).stem}',parser.text()
+    elif ext in ('.html','.htm'):
+        parser=HTMLText();parser.feed(p.read_text(encoding=encoding));yield p.stem,parser.text()
+    else:raise ValueError('Supported source files: TXT, MD, PDF (text), DOCX, EPUB, HTML.')
+
+def create_project(folder,source,config):
+    folder=Path(folder);source=Path(source).resolve()
+    if not source.is_file():raise FileNotFoundError(source)
+    db=folder/'book.sqlite3'
+    if db.exists():raise ValueError('Project already exists. Use Resume, or select a new folder.')
+    tmp=folder/'book.importing.sqlite3';tmp.unlink(missing_ok=True)
+    try:
+        with contextlib.closing(sqlite3.connect(str(tmp))) as c:
+            c.executescript('CREATE TABLE meta(key TEXT PRIMARY KEY,value TEXT NOT NULL); CREATE TABLE chunks(id INTEGER PRIMARY KEY,part INTEGER NOT NULL,section TEXT NOT NULL,text TEXT NOT NULL,frames INTEGER); CREATE INDEX part_idx ON chunks(part,id); CREATE TABLE exports(part INTEGER PRIMARY KEY,filename TEXT NOT NULL,frames INTEGER NOT NULL);')
+            config=dict(config);config['source']=str(source);config['schema']=SCHEMA
+            c.execute('INSERT INTO meta VALUES (?,?)',('config',json.dumps(config,ensure_ascii=False)))
+            i=0;part=1;used=0;limit=int(config['chunk']);target=int(config['part_chars'])
+            if not 50<=limit<=1000 or target<limit:raise ValueError('Invalid chunk/part size')
+            for section,text in sections(source,config['encoding']):
+                for piece in split_text(text,limit):
+                    if used and used+len(piece)>target:part+=1;used=0
+                    i+=1;used+=len(piece);c.execute('INSERT INTO chunks VALUES(?,?,?,?,NULL)',(i,part,section,piece))
+                    if i%1000==0: c.commit();print(f'Imported {i} segments',flush=True)
+            if not i:raise ValueError('No readable text found. Scanned books require OCR first.')
+            c.commit()
+        os.replace(tmp,db)
+    finally:tmp.unlink(missing_ok=True)
+    print(f'Imported {i} segments in {part} parts',flush=True)
+
+def config_for(c):return json.loads(c.execute("SELECT value FROM meta WHERE key='config'").fetchone()[0])
+def status(folder):
+    db=Path(folder)/'book.sqlite3'
+    if not db.is_file():return None
+    with contextlib.closing(connect(folder)) as c:
+        total,done,parts,frames=c.execute('SELECT count(*),count(frames),max(part),coalesce(sum(frames),0) FROM chunks').fetchone()
+        names=[r[0] for r in c.execute('SELECT filename FROM exports ORDER BY part')]
+        return dict(total=total,done=done,parts=parts,exports=len(names),files=names,seconds=frames/RATE,config=config_for(c))
+
+def segment_path(folder,i):return Path(folder)/'segments'/f'{i:08d}.wav'
+def wav_frames(path):
+    try:
+        with wave.open(str(path),'rb') as f:
+            if (f.getnchannels(),f.getsampwidth(),f.getframerate())!=(1,2,RATE):return 0
+            n=f.getnframes();f.setpos(max(0,n-1));return n if n and len(f.readframes(1))==2 else 0
+    except (OSError,EOFError,wave.Error):return 0
+
+def write_segment(path,samples):
+    import numpy as np
+    samples=np.asarray(samples,dtype=np.float32).reshape(-1)
+    if not samples.size or not np.isfinite(samples).all():raise ValueError('Model returned empty or non-finite audio')
+    path.parent.mkdir(parents=True,exist_ok=True);tmp=path.with_suffix('.tmp')
+    with wave.open(str(tmp),'wb') as f:
+        f.setparams((1,2,RATE,0,'NONE','not compressed'));f.writeframes((np.clip(samples,-1,1)*32767).astype('<i2').tobytes())
+    os.replace(tmp,path);return samples.size
+
+def ffmpeg(args):
+    import imageio_ffmpeg
+    subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(),'-hide_banner','-loglevel','error','-nostdin','-y',*map(str,args)],check=True)
+
+def export_part(c,folder,part,cfg):
+    folder=Path(folder);out=folder/'audio';out.mkdir(exist_ok=True)
+    from production import part_title
+    fmt=cfg['format'];name=f'Part-{part:05d}.{fmt}';dest=out/name
+    old=c.execute('SELECT filename,frames FROM exports WHERE part=?',(part,)).fetchone()
+    if old and (out/old['filename']).is_file() and (out/old['filename']).stat().st_size>0:
+        if not (out/'playlist.m3u8').exists():playlist(c,folder)
+        return
+    temp=out/f'.part-{part:05d}.tmp.wav';encoded=out/f'.part-{part:05d}.tmp.{fmt}'
+    gap=b'\0\0'*int(float(cfg['gap'])*RATE);frames=0
+    with wave.open(str(temp),'wb') as w:
+        w.setparams((1,2,RATE,0,'NONE','not compressed'))
+        for row in c.execute('SELECT id,frames FROM chunks WHERE part=? ORDER BY id',(part,)):
+            if not row['frames']:raise RuntimeError('Part is incomplete')
+            if frames:w.writeframesraw(gap);frames+=len(gap)//2
+            with wave.open(str(segment_path(folder,row['id'])),'rb') as r:
+                while True:
+                    data=r.readframes(65536)
+                    if not data:break
+                    w.writeframesraw(data);frames+=len(data)//2
+    if fmt=='wav':os.replace(temp,dest)
+    else:
+        codec={'mp3':['-c:a','libmp3lame'],'m4b':['-c:a','aac','-f','mp4'],'flac':['-c:a','flac'],'ogg':['-c:a','libvorbis'],'opus':['-c:a','libopus','-f','opus']}[fmt]
+        ffmpeg(['-i',temp,*codec,*([] if fmt=='flac' else ['-b:a',f"{cfg['bitrate']}k"]),'-metadata',f"title={cfg['title']} — {part_title(c,part)}",'-metadata',f"artist={cfg['author']}",'-metadata',f"album={cfg.get('album') or cfg['title']}",'-metadata',f"composer={cfg.get('narrator','')}",'-metadata',f"comment={cfg.get('description','')}",'-metadata',f"genre={cfg.get('genre','Audiobook')}",'-metadata',f"date={cfg.get('year','')}",encoded]);os.replace(encoded,dest);temp.unlink(missing_ok=True)
+    c.execute('INSERT OR REPLACE INTO exports VALUES(?,?,?)',(part,name,frames));c.commit();playlist(c,folder)
+    print('Exported:',dest,flush=True)
+
+def playlist(c,folder):
+    out=Path(folder)/'audio';tmp=out/'playlist.tmp';dest=out/'playlist.m3u8'
+    with tmp.open('w',encoding='utf-8',newline='\n') as f:
+        f.write('#EXTM3U\n')
+        for row in c.execute('SELECT * FROM exports ORDER BY part'):
+            f.write(f"#EXTINF:{row['frames']//RATE},{Path(row['filename']).stem}\n{row['filename']}\n")
+    os.replace(tmp,dest)
+
+def render(folder,synthesize,stop_after=0,pause_file=None):
+    """Caller holds project lock. synthesize(text, id) returns float mono samples."""
+    folder=Path(folder)
+    with contextlib.closing(connect(folder)) as c:
+        cfg=config_for(c);total=c.execute('SELECT count(*) FROM chunks').fetchone()[0];done=0;fresh=0
+        for part, in c.execute('SELECT DISTINCT part FROM chunks ORDER BY part').fetchall():
+            # Reconcile files with DB after abrupt shutdown; valid orphan WAVs are adopted.
+            for row in c.execute('SELECT id,text,frames FROM chunks WHERE part=? ORDER BY id',(part,)).fetchall():
+                i=row['id'];path=segment_path(folder,i);n=wav_frames(path);regenerated=not n
+                if not n:
+                    if row['frames'] is not None:
+                        c.execute('UPDATE chunks SET frames=NULL WHERE id=?',(i,));c.execute('DELETE FROM exports WHERE part=?',(part,));(folder/'audio'/'Audiobook.m4b').unlink(missing_ok=True);c.commit()
+                    if pause_file and Path(pause_file).exists():print('Paused at segment boundary. Resume to continue.',flush=True);return
+                    if stop_after and fresh>=stop_after:print('Session segment limit reached. Resume to continue.',flush=True);return
+                    print(f'Synthesizing segment {i}/{total} (part {part})',flush=True)
+                    n=write_segment(path,synthesize(row['text'],i));fresh+=1
+                if regenerated or n!=row['frames']:
+                    c.execute('UPDATE chunks SET frames=? WHERE id=?',(n,i));c.execute('DELETE FROM exports WHERE part=?',(part,));(folder/'audio'/'Audiobook.m4b').unlink(missing_ok=True);c.commit()
+                done+=1
+                print(f'BOOK_PROGRESS {done}/{total}',flush=True)
+            export_part(c,folder,part,cfg)
+        print('Audiobook complete:',folder/'audio',flush=True)
+
+def merge_book(folder):
+    """Create one chapter-marked M4B using a streaming FFmpeg concat of exported parts."""
+    from production import part_title
+    folder=Path(folder);out=folder/'audio'
+    with contextlib.closing(connect(folder)) as c:
+        cfg=config_for(c);rows=c.execute('SELECT * FROM exports ORDER BY part').fetchall();parts=c.execute('SELECT max(part) FROM chunks').fetchone()[0]
+        if len(rows)!=parts or not all((out/r['filename']).is_file() for r in rows):raise ValueError('Complete all parts first.')
+        listing=out/'.merge.ffconcat';meta=out/'.chapters.ffmeta';tmp=out/'.audiobook.tmp.m4b'
+        listing.write_text('ffconcat version 1.0\n'+''.join(f"file '{r['filename']}'\n" for r in rows),encoding='utf-8')
+        def esc(s):return str(s).replace('\\','\\\\').replace('\n',' ').replace('=','\\=').replace(';','\\;').replace('#','\\#')
+        with meta.open('w',encoding='utf-8') as f:
+            f.write(f";FFMETADATA1\ntitle={esc(cfg['title'])}\nartist={esc(cfg['author'])}\n")
+            cursor=0
+            for r in rows:
+                end=cursor+r['frames'];f.write(f"[CHAPTER]\nTIMEBASE=1/{RATE}\nSTART={cursor}\nEND={end}\ntitle={esc(part_title(c,r['part']))}\n");cursor=end
+        ffmpeg(['-f','concat','-safe','1','-i',listing,'-i',meta,'-map','0:a','-map_metadata','1','-map_chapters','1','-c:a','aac','-b:a',f"{cfg['bitrate']}k",'-f','mp4',tmp]);dest=out/'Audiobook.m4b';os.replace(tmp,dest);print('Merged:',dest,flush=True)
