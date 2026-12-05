@@ -3,6 +3,7 @@
 import os, sys, json, re, shutil, subprocess, tempfile, wave, contextlib, traceback, urllib.request
 from pathlib import Path
 import wide_languages as wide
+import narration_quality as nq
 ROOT=Path(__file__).resolve().parent
 DATA=Path(os.environ.get('TOUCAN_DATA',str(Path.home()/'ToucanDesktopData'))).resolve()
 DEFAULT_VOICE='en_US-ljspeech-medium'
@@ -96,13 +97,19 @@ def espeak_audio(text,cfg):
             if w.getnchannels()!=1 or w.getsampwidth()!=2:raise ValueError('Unexpected eSpeak waveform format')
             rate=w.getframerate();data=np.frombuffer(w.readframes(w.getnframes()),dtype='<i2').astype(np.float32)/32768
         return safe_audio(data,rate)
+def np_espeak_checked(text,cfg):
+    import numpy as np
+    pieces=list(nq.split_preserving(text,min(120,int(cfg.get('chunk',150))),clauses=True))
+    if not pieces:raise ValueError('Empty narration text')
+    return np.concatenate([nq.render_checked(piece,lambda s:espeak_audio(nq.spoken_text(s),cfg)) for piece in pieces])
+
 def make_synth(cfg,threads=2):
     n=max(1,min(2,int(threads or 2)))
     for k in ('OMP_NUM_THREADS','OPENBLAS_NUM_THREADS','MKL_NUM_THREADS','NUMEXPR_NUM_THREADS'):os.environ[k]=str(n)
     if cfg.get('engine')=='espeak':
         mode,code=wide.route(cfg,'',espeak_codes())
         print('eSpeak route:',mode,code,flush=True)
-        return lambda text:espeak_audio(text,dict(cfg,lang=code))
+        return lambda text: np_espeak_checked(text,dict(cfg,lang=code))
     if cfg.get('engine')!='piper':raise ValueError('Old neural project. Use Change voice / regenerate project before resuming.')
     from piper.voice import PiperVoice
     from piper.config import PiperConfig,SynthesisConfig
@@ -140,31 +147,58 @@ def make_synth(cfg,threads=2):
             if mode!='transphone-wide' or cfg.get('g2p_hint'):raise
             print('No related trained tag; explicitly enabled broad script/region approximation.',flush=True)
         print('Experimental Transphone G2P:',cfg['target'],'via trained tag',tag or 'script/region surrogate','; Piper voice',path.name,flush=True)
-    def synth(text):
-        pieces=[]
-        for piece in chunks(text, min(250,int(cfg.get('chunk',150)))):
+    backup=None
+    if cfg.get('espeak_backup') and mode=='native':
+        target=cfg.get('target') or wide.voice_language(path.stem,raw)
+        direct=wide.native_espeak(target,espeak_codes())
+        if direct:backup=lambda text:espeak_audio(nq.spoken_text(text),dict(cfg,lang=direct))
+        else:print('No matching eSpeak backup for this target language.',flush=True)
+    def render_phrase(piece):
+        if mode=='native':
+            # Piper's default converter silently skips unknown phonemes. Validate them first.
+            sentences=voice.phonemize(nq.spoken_text(piece))
+            if not sentences:raise nq.SpeechQualityError('Phonemizer returned no sentences')
+        elif phonemizer:
+            sentences=phonemizer.phonemize(code,nq.spoken_text(piece))
+        elif g2p:
+            active=tag
+            if not active:
+                active,reason=wide.broad_tag(cfg['target'],g2p.tags,piece)
+                if active not in broad_seen:
+                    print('WARNING: unrelated pronunciation surrogate',active,'('+reason+'); results may be unintelligible.',flush=True);broad_seen.add(active)
+            sentences=[list(g2p.phonemize(piece,active,lex))]
+        elif lex:sentences=[list(lex.phonemize(piece))]
+        else:sentences=[list(piece)]
+        audio_parts=[]
+        for phones in sentences:
+            ipa=''.join(phones)
+            if not nq.has_speech(ipa):continue
             if mode=='native':
-                for audio in voice.synthesize(piece,syn_config=syn):
-                    pieces.append(safe_audio(audio.audio_float_array,audio.sample_rate))
-            else:
-                if phonemizer:sentences=[''.join(x) for x in phonemizer.phonemize(code,piece)]
-                elif g2p:
-                    active=tag
-                    if not active:
-                        active,reason=wide.broad_tag(cfg['target'],g2p.tags,piece)
-                        if active not in broad_seen:
-                            print('WARNING: unrelated pronunciation surrogate',active,'('+reason+'); results may be unintelligible.',flush=True);broad_seen.add(active)
-                    sentences=[g2p.phonemize(piece,active,lex)]
-                elif lex:sentences=[lex.phonemize(piece)]
-                else:sentences=[piece]
-                for ipa in sentences:
+                unknown=[c for c in phones if c not in config.phoneme_id_map and not c.isspace()]
+                # Explicitly report punctuation/diacritic losses; don't drop base sounds.
+                if unknown:
+                    print('Voice phoneme inventory mismatch:',repr(''.join(sorted(set(unknown)))),flush=True)
                     phones=wide.compatible_phones(ipa,config.phoneme_id_map)
-                    audio=voice.phoneme_ids_to_audio(voice.phonemes_to_ids(phones),syn)
-                    peak=float(np.max(np.abs(audio))) if audio.size else 0
-                    if peak>1e-6:audio=audio/peak*.85
-                    pieces.append(safe_audio(audio,config.sample_rate))
-        if not pieces:raise ValueError('Piper produced no audio')
-        return np.concatenate(pieces)
+            else:phones=wide.compatible_phones(ipa,config.phoneme_id_map)
+            if not phones:raise nq.SpeechQualityError('No renderable phonemes')
+            ids=voice.phonemes_to_ids(phones)
+            audio=voice.phoneme_ids_to_audio(ids,syn)
+            peak=float(np.max(np.abs(audio))) if audio.size else 0
+            if peak>1e-6:audio=audio/peak*.85
+            # Check every returned spoken sentence, not only the combined segment.
+            audio_parts.append(nq.checked_speech(safe_audio(audio,config.sample_rate),ipa))
+        if not audio_parts:raise nq.SpeechQualityError('Piper returned no spoken audio')
+        return np.concatenate(audio_parts)
+    def synth(text):
+        limit=min(120,int(cfg.get('chunk',150)))
+        phrases=list(nq.split_preserving(text,limit,clauses=mode!='custom'))
+        if not phrases:raise ValueError('Empty narration text')
+        if nq.canonical(''.join(phrases))!=nq.canonical(text):raise RuntimeError('Text coverage mismatch; segment not saved')
+        audio=[]
+        for i,piece in enumerate(phrases):
+            if i:audio.append(np.zeros(1920,dtype=np.float32))
+            audio.append(nq.render_checked(piece,render_phrase,backup))
+        return np.concatenate(audio)
     return synth
 def run(j):
     DATA.mkdir(parents=True,exist_ok=True)
@@ -175,9 +209,11 @@ def run(j):
         with project_lock(folder):
             if kind=='book_create':create_project(folder,j['source'],j['config'])
             if kind=='book_merge':merge_book(folder);return
-            if kind in ('book_reexport','book_audit','book_transcript','book_backup'):
+            if kind in ('book_reexport','book_audit','book_transcript','book_backup','book_repair','book_verify_source'):
                 import production as p
-                if kind=='book_reexport':p.reexport(folder)
+                if kind=='book_repair':p.repair_audio(folder)
+                elif kind=='book_verify_source':p.verify_source(folder,j.get('source'))
+                elif kind=='book_reexport':p.reexport(folder)
                 elif kind=='book_audit':p.inspect(folder,j['output'])
                 elif kind=='book_transcript':p.transcript(folder,j['output'],j['fmt'])
                 else:p.backup(folder,j['output'],j['include_audio'])

@@ -106,6 +106,9 @@ def inspect(folder,output):
             p=a.segment_path(folder,r['id']);flags=[];text=r['text']
             if r['frames'] is not None and a.wav_frames(p)!=r['frames']:flags.append('Missing or invalid segment WAV')
             if r['frames'] is None and p.exists():flags.append('Unrecorded WAV; resume reconciles')
+            if r['frames'] is not None and a.wav_frames(p)==r['frames']:
+                issue=audio_issue(p,text)
+                if issue:flags.append(issue)
             if '\ufffd' in text:flags.append('Replacement character')
             if re.search(r'https?://|www\.',text):flags.append('URL in narration')
             if any(unicodedata.category(x)=='Cc' and x not in '\t\n\r' for x in text):flags.append('Control character')
@@ -113,7 +116,7 @@ def inspect(folder,output):
             if not any(x.isalnum() for x in text):flags.append('No letters/digits')
             for flag in flags:w.writerow([r['id'],r['part'],r['section'],flag,text]);issues+=1
         for r in c.execute('SELECT * FROM exports'):
-            if not (Path(folder)/'audio'/r['filename']).is_file():w.writerow(['',r['part'],'','Missing export','']);issues+=1
+            if not a.export_valid(Path(folder)/'audio'/r['filename'],r['frames']):w.writerow(['',r['part'],'','Missing, corrupt or truncated export','']);issues+=1
     print(f'Audit: {issues} findings -> {output}',flush=True)
     return issues
 
@@ -173,7 +176,7 @@ def summary(folder):
 
 def change_voice(folder,settings):
     """Explicit migration; never mix previous neural audio with new voice."""
-    allowed={'engine','piper_voice','model','lang','speaker','duration','chunk','gap','target','language_mode','g2p_hint','lexicon','lexicon_sha256'}
+    allowed={'engine','piper_voice','model','lang','speaker','duration','chunk','gap','target','language_mode','g2p_hint','lexicon','lexicon_sha256','espeak_backup'}
     if settings.get('engine') not in ('piper','espeak'):raise ValueError('Invalid engine')
     with a.project_lock(folder),contextlib.closing(a.connect(folder)) as c:
         ensure(c);cfg=a.config_for(c)
@@ -183,3 +186,53 @@ def change_voice(folder,settings):
         c.execute('UPDATE chunks SET frames=NULL');c.execute('DELETE FROM review')
         invalidate_exports(c,folder)
         c.execute("UPDATE meta SET value=? WHERE key='config'",(json.dumps(cfg,ensure_ascii=False),));c.commit()
+
+def audio_issue(path,text):
+    import wave,numpy as np
+    from narration_quality import has_speech,sound_stats,checked_speech,SpeechQualityError
+    if not has_speech(text):return None
+    try:
+        with wave.open(str(path),'rb') as f:
+            # Bound memory for corrupt or abnormally huge segments.
+            if f.getnframes()>a.RATE*180:return 'Segment longer than three minutes; inspect or regenerate'
+            samples=np.frombuffer(f.readframes(f.getnframes()),dtype='<i2').astype(np.float32)/32768
+        checked_speech(samples,text,trim=False)
+        stats=sound_stats(samples)
+        if max(stats['leading'],stats['trailing'])>1.25:return 'Excessive leading/trailing silence'
+    except (OSError,ValueError,wave.Error,EOFError) as exc:return 'Suspicious audio: '+str(exc)
+    return None
+
+def repair_audio(folder):
+    """Caller holds project lock. Mark suspect WAVs pending and invalidate corrupt exports."""
+    flagged=0
+    with contextlib.closing(a.connect(folder)) as c:
+        ensure(c)
+        for row in c.execute('SELECT id,part,text,frames FROM chunks ORDER BY id'):
+            if row['frames'] is None:continue
+            path=a.segment_path(folder,row['id'])
+            issue='Missing/truncated WAV' if a.wav_frames(path)!=row['frames'] else audio_issue(path,row['text'])
+            if issue:
+                print('Marked for regeneration:',row['id'],issue,flush=True)
+                invalidate(c,folder,[row['id']]);flagged+=1
+        for row in c.execute('SELECT * FROM exports').fetchall():
+            if not a.export_valid(Path(folder)/'audio'/row['filename'],row['frames']):
+                invalidate_exports(c,folder,{row['part']})
+        c.commit()
+    print(f'Repair complete: {flagged} suspect segment(s) marked pending. Resume to regenerate.',flush=True)
+    return flagged
+
+def verify_source(folder,source=None):
+    from narration_quality import canonical
+    with contextlib.closing(a.connect(folder)) as c:
+        cfg=a.config_for(c);source=Path(source or cfg['source'])
+        if not source.is_file():raise ValueError('Original source unavailable; select the original file')
+        left=hashlib.sha256();right=hashlib.sha256();nl=nr=empty=0
+        for _,text in a.sections(source,cfg['encoding']):
+            t=canonical(text);nl+=len(t);left.update(t.encode('utf-8'))
+            if not t:empty+=1
+        for row in c.execute('SELECT text FROM chunks ORDER BY id'):
+            t=canonical(row[0]);nr+=len(t);right.update(t.encode('utf-8'))
+        same=nl==nr and left.digest()==right.digest()
+        print(f'Source: {nl} non-whitespace characters; script: {nr}; empty extracted sections: {empty}.',flush=True)
+        print('Source and script match exactly (ignoring whitespace).' if same else 'Source and script differ (possibly intentional edits). Review the script before exporting.',flush=True)
+        return same

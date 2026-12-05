@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Disk-backed, restartable audiobook rendering. No torch dependency in project tools."""
-import contextlib, html.parser, json, os, posixpath, re, shutil, sqlite3, subprocess, wave, zipfile
+import contextlib, html.parser, json, os, posixpath, re, shutil, sqlite3, subprocess, wave, zipfile, hashlib
 from pathlib import Path
 from urllib.parse import unquote
 import xml.etree.ElementTree as ET
@@ -31,29 +31,17 @@ def connect(folder):
     return c
 
 def split_text(text,limit):
-    text=text.strip()
-    while len(text)>limit:
-        # Prefer sentence boundaries, then words, then an exact hard limit.
-        end=max((m.end() for m in re.finditer(r'[.!?。！？।؟…](?:[”’»\"\']?)(?:\s+|(?=[^\x00-\x7f])|$)',text[:limit])),default=0)
-        if end<limit//3:
-            end=max((m.end() for m in re.finditer(r'\s+',text[:limit])),default=0)
-        if end<limit//3:end=limit
-        # Avoid splitting a combining character where feasible.
-        import unicodedata
-        while end>1 and end<len(text) and unicodedata.category(text[end]).startswith('M'):end-=1
-        piece=text[:end].strip()
-        if piece:yield piece
-        text=text[end:].strip()
-    if text:yield text
+    from narration_quality import split_preserving
+    yield from split_preserving(text,limit)
 
 class HTMLText(html.parser.HTMLParser):
     def __init__(self):super().__init__(convert_charrefs=True);self.parts=[];self.skip=0
     def handle_starttag(self,tag,attrs):
         if tag in ('script','style','head','svg'):self.skip+=1
-        if not self.skip and tag in ('p','div','br','li','h1','h2','h3','h4','section','blockquote','tr'):self.parts.append('\n')
+        if not self.skip and tag in ('p','div','br','li','h1','h2','h3','h4','section','blockquote','tr','td','th'):self.parts.append('\n')
     def handle_endtag(self,tag):
         if tag in ('script','style','head','svg') and self.skip:self.skip-=1
-        if not self.skip and tag in ('p','div','li','h1','h2','h3','h4','section','blockquote','tr'):self.parts.append('\n')
+        if not self.skip and tag in ('p','div','li','h1','h2','h3','h4','section','blockquote','tr','td','th'):self.parts.append('\n')
     def handle_data(self,data):
         if not self.skip:self.parts.append(data)
     def text(self):return '\n'.join(x.strip() for x in ''.join(self.parts).splitlines() if x.strip())
@@ -106,7 +94,7 @@ def sections(source,encoding='utf-8-sig'):
             parts=[];n=0
             for _,e in ET.iterparse(f,events=('end',)):
                 if e.tag==ns+'p':
-                    t=''.join(x.text or '' for x in e.iter(ns+'t'));parts.append(t);e.clear()
+                    t=''.join((x.text or '') if x.tag==ns+'t' else ('\t' if x.tag==ns+'tab' else '\n') for x in e.iter() if x.tag in (ns+'t',ns+'tab',ns+'br',ns+'cr'));parts.append(t);e.clear()
                     if len(parts)>=100:
                         n+=1;yield f'Paragraph group {n}','\n'.join(parts);parts=[]
             if parts:yield f'Paragraph group {n+1}','\n'.join(parts)
@@ -136,12 +124,20 @@ def create_project(folder,source,config):
             c.execute('INSERT INTO meta VALUES (?,?)',('config',json.dumps(config,ensure_ascii=False)))
             i=0;part=1;used=0;limit=int(config['chunk']);target=int(config['part_chars'])
             if not 50<=limit<=1000 or target<limit:raise ValueError('Invalid chunk/part size')
+            from narration_quality import canonical
+            source_hash=hashlib.sha256();script_hash=hashlib.sha256();source_chars=0;script_chars=0;empty_sections=0
             for section,text in sections(source,config['encoding']):
+                extracted=canonical(text);source_hash.update(extracted.encode('utf-8'));source_chars+=len(extracted)
+                if not extracted:empty_sections+=1
                 for piece in split_text(text,limit):
                     if used and used+len(piece)>target:part+=1;used=0
+                    preserved=canonical(piece);script_hash.update(preserved.encode('utf-8'));script_chars+=len(preserved)
                     i+=1;used+=len(piece);c.execute('INSERT INTO chunks VALUES(?,?,?,?,NULL)',(i,part,section,piece))
                     if i%1000==0: c.commit();print(f'Imported {i} segments',flush=True)
             if not i:raise ValueError('No readable text found. Scanned books require OCR first.')
+            if source_hash.digest()!=script_hash.digest() or source_chars!=script_chars:raise ValueError('Imported text coverage mismatch')
+            c.execute('INSERT INTO meta VALUES (?,?)',('import_integrity',json.dumps({'sha256':source_hash.hexdigest(),'non_whitespace_chars':source_chars,'empty_sections':empty_sections})))
+            print(f'Import integrity: {source_chars} non-whitespace characters preserved; {empty_sections} empty section(s)',flush=True)
             c.commit()
         os.replace(tmp,db)
     finally:tmp.unlink(missing_ok=True)
@@ -169,20 +165,41 @@ def write_segment(path,samples):
     samples=np.asarray(samples,dtype=np.float32).reshape(-1)
     if not samples.size or not np.isfinite(samples).all():raise ValueError('Model returned empty or non-finite audio')
     path.parent.mkdir(parents=True,exist_ok=True);tmp=path.with_suffix('.tmp')
-    with wave.open(str(tmp),'wb') as f:
-        f.setparams((1,2,RATE,0,'NONE','not compressed'));f.writeframes((np.clip(samples,-1,1)*32767).astype('<i2').tobytes())
-    os.replace(tmp,path);return samples.size
+    try:
+        with wave.open(str(tmp),'wb') as f:
+            f.setparams((1,2,RATE,0,'NONE','not compressed'));f.writeframes((np.clip(samples,-1,1)*32767).astype('<i2').tobytes())
+        if wav_frames(tmp)!=samples.size:raise OSError('Written WAV is incomplete')
+        os.replace(tmp,path);return samples.size
+    finally:tmp.unlink(missing_ok=True)
 
 def ffmpeg(args):
     import imageio_ffmpeg
     subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(),'-hide_banner','-loglevel','error','-nostdin','-y',*map(str,args)],check=True)
+
+def export_valid(path,expected_frames):
+    """Decode compressed audio incrementally and reject gross truncation/corruption."""
+    if not path.is_file() or path.stat().st_size<=0:return False
+    if path.suffix.lower()=='.wav':return wav_frames(path)==expected_frames
+    import imageio_ffmpeg
+    try:
+        with subprocess.Popen([imageio_ffmpeg.get_ffmpeg_exe(),'-v','error','-xerror','-nostdin','-i',str(path),'-map','0:a:0','-ac','1','-ar',str(RATE),'-f','s16le','-'],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL) as process:
+            n=0
+            while True:
+                data=process.stdout.read(131072)
+                if not data:break
+                n+=len(data)
+            return process.wait()==0 and abs(n//2-expected_frames)<=max(2400,int(expected_frames*.001))
+    except OSError:return False
 
 def export_part(c,folder,part,cfg):
     folder=Path(folder);out=folder/'audio';out.mkdir(exist_ok=True)
     from production import part_title
     fmt=cfg['format'];name=f'Part-{part:05d}.{fmt}';dest=out/name
     old=c.execute('SELECT filename,frames FROM exports WHERE part=?',(part,)).fetchone()
-    if old and (out/old['filename']).is_file() and (out/old['filename']).stat().st_size>0:
+    expected,count,complete=c.execute('SELECT coalesce(sum(frames),0),count(*),count(frames) FROM chunks WHERE part=?',(part,)).fetchone()
+    expected+=max(0,count-1)*int(float(cfg['gap'])*RATE)
+    if count!=complete or not count:raise RuntimeError('Part is incomplete')
+    if old and old['filename']==name and old['frames']==expected and export_valid(dest,expected):
         if not (out/'playlist.m3u8').exists():playlist(c,folder)
         return
     temp=out/f'.part-{part:05d}.tmp.wav';encoded=out/f'.part-{part:05d}.tmp.{fmt}'
@@ -190,17 +207,20 @@ def export_part(c,folder,part,cfg):
     with wave.open(str(temp),'wb') as w:
         w.setparams((1,2,RATE,0,'NONE','not compressed'))
         for row in c.execute('SELECT id,frames FROM chunks WHERE part=? ORDER BY id',(part,)):
-            if not row['frames']:raise RuntimeError('Part is incomplete')
+            if not row['frames'] or wav_frames(segment_path(folder,row['id']))!=row['frames']:raise RuntimeError('Part contains missing/truncated segment; resume synthesis first')
             if frames:w.writeframesraw(gap);frames+=len(gap)//2
             with wave.open(str(segment_path(folder,row['id'])),'rb') as r:
                 while True:
                     data=r.readframes(65536)
                     if not data:break
                     w.writeframesraw(data);frames+=len(data)//2
+    if frames!=expected or wav_frames(temp)!=expected:raise OSError('Export frame count mismatch')
     if fmt=='wav':os.replace(temp,dest)
     else:
         codec={'mp3':['-c:a','libmp3lame'],'m4b':['-c:a','aac','-f','mp4'],'flac':['-c:a','flac'],'ogg':['-c:a','libvorbis'],'opus':['-c:a','libopus','-f','opus']}[fmt]
-        ffmpeg(['-i',temp,*codec,*([] if fmt=='flac' else ['-b:a',f"{cfg['bitrate']}k"]),'-metadata',f"title={cfg['title']} — {part_title(c,part)}",'-metadata',f"artist={cfg['author']}",'-metadata',f"album={cfg.get('album') or cfg['title']}",'-metadata',f"composer={cfg.get('narrator','')}",'-metadata',f"comment={cfg.get('description','')}",'-metadata',f"genre={cfg.get('genre','Audiobook')}",'-metadata',f"date={cfg.get('year','')}",encoded]);os.replace(encoded,dest);temp.unlink(missing_ok=True)
+        ffmpeg(['-i',temp,*codec,*([] if fmt=='flac' else ['-b:a',f"{cfg['bitrate']}k"]),'-metadata',f"title={cfg['title']} — {part_title(c,part)}",'-metadata',f"artist={cfg['author']}",'-metadata',f"album={cfg.get('album') or cfg['title']}",'-metadata',f"composer={cfg.get('narrator','')}",'-metadata',f"comment={cfg.get('description','')}",'-metadata',f"genre={cfg.get('genre','Audiobook')}",'-metadata',f"date={cfg.get('year','')}",encoded]);
+        if not export_valid(encoded,expected):raise OSError('Encoded audio failed duration/decode validation')
+        os.replace(encoded,dest);temp.unlink(missing_ok=True)
     c.execute('INSERT OR REPLACE INTO exports VALUES(?,?,?)',(part,name,frames));c.commit();playlist(c,folder)
     print('Exported:',dest,flush=True)
 
@@ -212,6 +232,12 @@ def playlist(c,folder):
             f.write(f"#EXTINF:{row['frames']//RATE},{Path(row['filename']).stem}\n{row['filename']}\n")
     os.replace(tmp,dest)
 
+def _invalidate_part(c,folder,part):
+    row=c.execute('SELECT filename FROM exports WHERE part=?',(part,)).fetchone()
+    if row:(Path(folder)/'audio'/row[0]).unlink(missing_ok=True)
+    c.execute('DELETE FROM exports WHERE part=?',(part,))
+    for name in ('Audiobook.m4b','playlist.m3u8'):(Path(folder)/'audio'/name).unlink(missing_ok=True)
+
 def render(folder,synthesize,stop_after=0,pause_file=None,min_free=0):
     """Caller holds project lock. synthesize(text, id) returns float mono samples."""
     folder=Path(folder)
@@ -221,9 +247,11 @@ def render(folder,synthesize,stop_after=0,pause_file=None,min_free=0):
             # Reconcile files with DB after abrupt shutdown; valid orphan WAVs are adopted.
             for row in c.execute('SELECT id,text,frames FROM chunks WHERE part=? ORDER BY id',(part,)).fetchall():
                 i=row['id'];path=segment_path(folder,i);n=wav_frames(path);regenerated=not n
+                if n and row['frames'] is not None and n!=row['frames']:
+                    path.unlink();n=0;regenerated=True
                 if not n:
                     if row['frames'] is not None:
-                        c.execute('UPDATE chunks SET frames=NULL WHERE id=?',(i,));c.execute('DELETE FROM exports WHERE part=?',(part,));(folder/'audio'/'Audiobook.m4b').unlink(missing_ok=True);c.commit()
+                        c.execute('UPDATE chunks SET frames=NULL WHERE id=?',(i,));_invalidate_part(c,folder,part);c.commit()
                     if pause_file and Path(pause_file).exists():print('Paused at segment boundary. Resume to continue.',flush=True);return
                     if stop_after and fresh>=stop_after:print('Session segment limit reached. Resume to continue.',flush=True);return
                     if min_free and shutil.disk_usage(folder).free<min_free:
@@ -247,7 +275,7 @@ def merge_book(folder):
     folder=Path(folder);out=folder/'audio'
     with contextlib.closing(connect(folder)) as c:
         cfg=config_for(c);rows=c.execute('SELECT * FROM exports ORDER BY part').fetchall();parts=c.execute('SELECT max(part) FROM chunks').fetchone()[0]
-        if len(rows)!=parts or not all((out/r['filename']).is_file() for r in rows):raise ValueError('Complete all parts first.')
+        if len(rows)!=parts or not all(export_valid(out/r['filename'],r['frames']) for r in rows):raise ValueError('Complete all parts first.')
         listing=out/'.merge.ffconcat';meta=out/'.chapters.ffmeta';tmp=out/'.audiobook.tmp.m4b'
         listing.write_text('ffconcat version 1.0\n'+''.join(f"file '{r['filename']}'\n" for r in rows),encoding='utf-8')
         def esc(s):return str(s).replace('\\','\\\\').replace('\n',' ').replace('=','\\=').replace(';','\\;').replace('#','\\#')
@@ -256,4 +284,6 @@ def merge_book(folder):
             cursor=0
             for r in rows:
                 end=cursor+r['frames'];f.write(f"[CHAPTER]\nTIMEBASE=1/{RATE}\nSTART={cursor}\nEND={end}\ntitle={esc(part_title(c,r['part']))}\n");cursor=end
-        ffmpeg(['-f','concat','-safe','1','-i',listing,'-i',meta,'-map','0:a','-map_metadata','1','-map_chapters','1','-c:a','aac','-b:a',f"{cfg['bitrate']}k",'-f','mp4',tmp]);dest=out/'Audiobook.m4b';os.replace(tmp,dest);print('Merged:',dest,flush=True)
+        ffmpeg(['-f','concat','-safe','1','-i',listing,'-i',meta,'-map','0:a','-map_metadata','1','-map_chapters','1','-c:a','aac','-b:a',f"{cfg['bitrate']}k",'-f','mp4',tmp]);dest=out/'Audiobook.m4b';
+        if not export_valid(tmp,sum(r['frames'] for r in rows)):raise OSError('Merged audio failed duration/decode validation')
+        os.replace(tmp,dest);print('Merged:',dest,flush=True)
