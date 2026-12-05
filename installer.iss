@@ -1,7 +1,7 @@
 [Setup]
 AppId=7KL.Audiobook.TTS.Piper
 AppName=7KL Audiobook TTS (Piper CPU)
-AppVersion=4.2.2
+AppVersion=4.3.0
 AppPublisher=7KL Audiobook TTS contributors
 DefaultDirName={localappdata}\Programs\7KL-Audiobook-TTS-Piper
 DefaultGroupName=7KL Audiobook TTS (CPU)

@@ -13,7 +13,7 @@
 | Fedora | .rpm |
 | Other Linux | .AppImage or .flatpak |
 
-Choose the **4.2.2 Piper CPU** preview. The older Toucan/CUDA releases are historical versions. No GPU, Vulkan, CUDA, PyTorch or neural training is required.
+Choose the **4.3.0 Piper CPU** preview. The older Toucan/CUDA releases are historical versions. No GPU, Vulkan, CUDA, PyTorch or neural training is required.
 
 ## Make an audiobook
 
@@ -73,6 +73,16 @@ For an existing project:
 
 The exact opening paragraph of *Moby-Dick* by Herman Melville is included as a public-domain regression fixture. The checks cannot verify spoken words or guarantee flawless pronunciation, especially with experimental extended languages.
 
-## Continuous silence repair (4.2.2)
+## Continuous silence repair (4.3.0)
 
 The silence detector is always on for Piper and eSpeak narration. In Speech & batch, set **Unexpected silence limit** (default 1.0 seconds; range 0.6–2.0) and **Automatic retries per phrase** (default 5; range 1–20). The engine retries a defective phrase, splits it at safe boundaries if needed, and retries the whole saved segment if its final WAV still fails. Resume automatically scans existing segments, keeps healthy ones, and regenerates suspect ones. Each part is scanned again before export. The decoded output is compared to the original PCM to detect new silent gaps; intentionally configured inter-segment pauses are retained. Failed exports are retried up to three times. If the repair budget is exhausted, the job stops and the affected segment stays pending; Resume retries it. No failed segment is counted as complete. More aggressive thresholds may flag natural pauses or slow speech; the checks do not verify individual spoken words. Optional eSpeak backup remains opt-in. Existing projects use the current quality preferences when resumed, while keeping their saved voice settings.
+
+## Duplicate-verified speech (4.3)
+
+In Speech & batch choose **Independent speech takes per phrase**: 2 (default), 3, or 4. Every spoken phrase is synthesized independently multiple times, with absolute waveform checks on each take and time-warped comparisons of short-window acoustic spectra and speech activity. If the takes disagree, the program generates additional candidates and seeks an agreeing group. If agreement cannot be obtained, it retries the phrase in smaller pieces, then the complete phrase, and optionally uses a matching eSpeak backup if explicitly enabled. It never mixes unrelated audio snippets or saves an incomplete candidate.
+
+The stricter checks include long silence, unusually short speech, DC offset, sustained flat-top clipping, persistent narrow-band tones, unmatched acoustic intervals and extreme timing differences. Small boundary fades and short controlled gaps reduce clicks and pause accumulation. The earlier WAV/MP3/M4B integrity checks remain active.
+
+Only one accepted waveform is written. Quality verification records bind each saved WAV's hash to its exact script and quality settings. On Resume, old unverified or changed segments are regenerated; previously verified segments are reused. Back up older projects before the first resume, because the old narration is replaced as it is checked. Changing the verification settings can invalidate earlier records. This will be slower than single-pass generation, especially on older CPUs, but uses only CPU memory for a few short takes at a time.
+
+**Limit:** Agreement between acoustic takes is not speech recognition, and two takes can repeat the same missing word or incorrect pronunciation. Deterministic eSpeak takes may be identical. A stubborn passage remains pending after bounded retries rather than looping forever.

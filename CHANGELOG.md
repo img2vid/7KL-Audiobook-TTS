@@ -1,5 +1,10 @@
 # 3.0.0 — 7KL Audiobook TTS
 
+## 4.3.0
+- Independent duplicate synthesis (2–4 takes), bounded acoustic alignment, agreement voting and targeted phrase retries.
+- Additional waveform checks for gross clipping, DC offset and sustained narrow-band buzzing; controlled boundary fades.
+- Per-segment verification records, text/settings binding and SHA-256 tamper checks; automatic verification of old projects on resume.
+
 ## 4.2.2
 - Always-on phrase, saved WAV and pre-export silence checks; repeat failed phrases and regenerate affected segments automatically on Resume.
 - Adjustable silence limit and retry budget; retain checkpoints on persistent failure.

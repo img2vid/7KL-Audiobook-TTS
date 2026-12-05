@@ -7,7 +7,46 @@ import audiobook as a, production as p
 MOBY="Call me Ishmael. Some years ago—never mind how long precisely—having little or no money in my purse, and nothing particular to interest me on shore, I thought I would sail about a little and see the watery part of the world. It is a way I have of driving off the spleen and regulating the circulation. Whenever I find myself growing grim about the mouth; whenever it is a damp, drizzly November in my soul; whenever I find myself involuntarily pausing before coffin warehouses, and bringing up the rear of every funeral I meet; and especially whenever my hypos get such an upper hand of me, that it requires a strong moral principle to prevent me from deliberately stepping into the street, and methodically knocking people’s hats off—then, I account it high time to get to sea as soon as I can. This is my substitute for pistol and ball. With a philosophical flourish Cato throws himself upon his sword; I quietly take to the ship. There is nothing surprising in this. If they but knew it, almost all men in their degree, some time or other, cherish very nearly the same feelings towards the ocean with me."
 def tone(seconds=.9):
     return (np.sin(np.arange(round(seconds*24000),dtype=np.float32)*.13)*.2).astype(np.float32)
+def syllables(freqs=(160,540,1550,360,2200,750),length=.32):
+    # Different spectral regions, with short natural gaps and gentle ramps.
+    parts=[]
+    for hz in freqs:
+        t=np.arange(round(length*24000))/24000
+        env=np.sin(np.pi*np.arange(len(t))/len(t))**.6
+        parts.append((.18*env*(np.sin(2*np.pi*hz*t)+.25*np.sin(4*np.pi*hz*t))).astype(np.float32))
+        parts.append(np.zeros(960,dtype=np.float32))
+    return np.concatenate(parts)
+
 class QualityTests(unittest.TestCase):
+    def test_duplicate_comparison_and_vote(self):
+        good=syllables();good2=syllables(length=.33)
+        missing=syllables((160,540,360,750))
+        self.assertTrue(q.compare_takes(good,good2)[0])
+        self.assertFalse(q.compare_takes(good,missing)[0])
+        takes=iter([missing,good,good2])
+        picked=q.consensus('A longer sentence contains several distinct sounds.',lambda _:next(takes),2,1.)
+        self.assertGreater(len(picked),len(missing))
+    def test_artifacts(self):
+        with self.assertRaises(q.SpeechQualityError):q.artifact_check(tone(2))
+        with self.assertRaises(q.SpeechQualityError):q.artifact_check(np.ones(24000)*.3)
+        with self.assertRaises(q.SpeechQualityError):q.artifact_check(np.tile(np.r_[np.ones(100),-np.ones(100)],120))
+        q.artifact_check(syllables())
+    def test_proof_reuse_and_tamper(self):
+        with tempfile.TemporaryDirectory() as t:
+            root=Path(t);folder=root/'book';folder.mkdir();src=root/'text.txt'
+            src.write_text('Hello world. '*30,encoding='utf-8')
+            cfg=dict(chunk=100,part_chars=400,encoding='utf-8-sig',format='wav',gap=.15,bitrate=64,title='Book',author='Author',verification_passes=2)
+            a.create_project(folder,src,cfg)
+            a.render(folder,lambda text,i:syllables(),verify_audio=True,consensus_verified=True)
+            a.render(folder,lambda text,i:self.fail('verified segment should be reused'),verify_audio=True,consensus_verified=True)
+            a.write_segment(a.segment_path(folder,2),syllables((180,540,1550,360,2200,750)))
+            calls=[]
+            a.render(folder,lambda text,i:(calls.append(i),syllables())[1],verify_audio=True,consensus_verified=True)
+            self.assertEqual(calls,[2])
+            p.reset(folder,2)
+            with contextlib.closing(a.connect(folder)) as c:
+                self.assertIsNone(c.execute('SELECT * FROM quality_proof WHERE id=2').fetchone())
+
     def test_exact_text(self):
         for original in (MOBY,'বাংলা ভাষায় লেখা। '*80,'日本語の文章。'*100,'one '+'x'*300+' two', 'A short sentence. '+ 'word '*250):
             for limit in (50,100,120,150):
