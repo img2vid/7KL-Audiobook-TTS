@@ -191,38 +191,64 @@ def export_valid(path,expected_frames):
             return process.wait()==0 and abs(n//2-expected_frames)<=max(2400,int(expected_frames*.001))
     except OSError:return False
 
+def pcm_blocks(c,folder,part,gap):
+    """Stream exact frames in original segment order; no compressed-audio concat."""
+    for index,row in enumerate(c.execute('SELECT id,frames FROM chunks WHERE part=? ORDER BY id',(part,))):
+        path=segment_path(folder,row['id'])
+        if not row['frames'] or wav_frames(path)!=row['frames']:raise RuntimeError('Part contains missing/truncated segment; resume synthesis first')
+        if index and gap:yield gap
+        with wave.open(str(path),'rb') as src:
+            remaining=row['frames']
+            while remaining:
+                data=src.readframes(min(65536,remaining))
+                if not data or len(data)%2:raise OSError('Incomplete segment WAV')
+                remaining-=len(data)//2
+                yield data
+
+def encode_pcm(blocks,args):
+    import imageio_ffmpeg
+    cmd=[imageio_ffmpeg.get_ffmpeg_exe(),'-hide_banner','-loglevel','error','-nostdin','-y','-f','s16le','-ar',str(RATE),'-ac','1','-i','pipe:0',*map(str,args)]
+    with subprocess.Popen(cmd,stdin=subprocess.PIPE) as process:
+        try:
+            for block in blocks:process.stdin.write(block)
+            process.stdin.close()
+            if process.wait():raise OSError('FFmpeg encoding failed')
+        except BaseException:
+            if process.poll() is None:process.kill()
+            process.wait()
+            raise
+
+def expected_part(c,part,cfg):
+    expected,count,complete=c.execute('SELECT coalesce(sum(frames),0),count(*),count(frames) FROM chunks WHERE part=?',(part,)).fetchone()
+    if count!=complete or not count:raise RuntimeError('Part is incomplete')
+    return expected+max(0,count-1)*int(float(cfg['gap'])*RATE)
+
 def export_part(c,folder,part,cfg):
     folder=Path(folder);out=folder/'audio';out.mkdir(exist_ok=True)
     from production import part_title
     fmt=cfg['format'];name=f'Part-{part:05d}.{fmt}';dest=out/name
     old=c.execute('SELECT filename,frames FROM exports WHERE part=?',(part,)).fetchone()
-    expected,count,complete=c.execute('SELECT coalesce(sum(frames),0),count(*),count(frames) FROM chunks WHERE part=?',(part,)).fetchone()
-    expected+=max(0,count-1)*int(float(cfg['gap'])*RATE)
-    if count!=complete or not count:raise RuntimeError('Part is incomplete')
+    expected=expected_part(c,part,cfg)
     if old and old['filename']==name and old['frames']==expected and export_valid(dest,expected):
         if not (out/'playlist.m3u8').exists():playlist(c,folder)
         return
-    temp=out/f'.part-{part:05d}.tmp.wav';encoded=out/f'.part-{part:05d}.tmp.{fmt}'
-    gap=b'\0\0'*int(float(cfg['gap'])*RATE);frames=0
-    with wave.open(str(temp),'wb') as w:
-        w.setparams((1,2,RATE,0,'NONE','not compressed'))
-        for row in c.execute('SELECT id,frames FROM chunks WHERE part=? ORDER BY id',(part,)):
-            if not row['frames'] or wav_frames(segment_path(folder,row['id']))!=row['frames']:raise RuntimeError('Part contains missing/truncated segment; resume synthesis first')
-            if frames:w.writeframesraw(gap);frames+=len(gap)//2
-            with wave.open(str(segment_path(folder,row['id'])),'rb') as r:
-                while True:
-                    data=r.readframes(65536)
-                    if not data:break
-                    w.writeframesraw(data);frames+=len(data)//2
-    if frames!=expected or wav_frames(temp)!=expected:raise OSError('Export frame count mismatch')
-    if fmt=='wav':os.replace(temp,dest)
-    else:
-        codec={'mp3':['-c:a','libmp3lame'],'m4b':['-c:a','aac','-f','mp4'],'flac':['-c:a','flac'],'ogg':['-c:a','libvorbis'],'opus':['-c:a','libopus','-f','opus']}[fmt]
-        ffmpeg(['-i',temp,*codec,*([] if fmt=='flac' else ['-b:a',f"{cfg['bitrate']}k"]),'-metadata',f"title={cfg['title']} — {part_title(c,part)}",'-metadata',f"artist={cfg['author']}",'-metadata',f"album={cfg.get('album') or cfg['title']}",'-metadata',f"composer={cfg.get('narrator','')}",'-metadata',f"comment={cfg.get('description','')}",'-metadata',f"genre={cfg.get('genre','Audiobook')}",'-metadata',f"date={cfg.get('year','')}",encoded]);
+    encoded=out/f'.part-{part:05d}.tmp.{fmt}'
+    gap=b'\0\0'*int(float(cfg['gap'])*RATE)
+    try:
+        blocks=pcm_blocks(c,folder,part,gap)
+        if fmt=='wav':
+            with wave.open(str(encoded),'wb') as w:
+                w.setparams((1,2,RATE,0,'NONE','not compressed'))
+                for block in blocks:w.writeframesraw(block)
+        else:
+            codec={'mp3':['-c:a','libmp3lame'],'m4b':['-c:a','aac','-f','mp4'],'flac':['-c:a','flac'],'ogg':['-c:a','libvorbis'],'opus':['-c:a','libopus','-f','opus']}[fmt]
+            encode_pcm(blocks,[*codec,*([] if fmt=='flac' else ['-b:a',f"{cfg['bitrate']}k"]),'-metadata',f"title={cfg['title']} — {part_title(c,part)}",'-metadata',f"artist={cfg['author']}",'-metadata',f"album={cfg.get('album') or cfg['title']}",'-metadata',f"composer={cfg.get('narrator','')}",'-metadata',f"comment={cfg.get('description','')}",'-metadata',f"genre={cfg.get('genre','Audiobook')}",'-metadata',f"date={cfg.get('year','')}",encoded])
         if not export_valid(encoded,expected):raise OSError('Encoded audio failed duration/decode validation')
-        os.replace(encoded,dest);temp.unlink(missing_ok=True)
-    c.execute('INSERT OR REPLACE INTO exports VALUES(?,?,?)',(part,name,frames));c.commit();playlist(c,folder)
-    print('Exported:',dest,flush=True)
+        os.replace(encoded,dest)
+        if old and old['filename']!=name:(out/old['filename']).unlink(missing_ok=True)
+        c.execute('INSERT OR REPLACE INTO exports VALUES(?,?,?)',(part,name,expected));c.commit();playlist(c,folder)
+        print('Exported:',dest,flush=True)
+    finally:encoded.unlink(missing_ok=True)
 
 def playlist(c,folder):
     out=Path(folder)/'audio';tmp=out/'playlist.tmp';dest=out/'playlist.m3u8'
@@ -263,27 +289,31 @@ def render(folder,synthesize,stop_after=0,pause_file=None,min_free=0):
                 done+=1
                 print(f'BOOK_PROGRESS {done}/{total}',flush=True)
             if min_free:
-                needed=int(c.execute('SELECT coalesce(sum(frames),0) FROM chunks WHERE part=?',(part,)).fetchone()[0])*4+min_free
+                needed=expected_part(c,part,cfg)*2+min_free
                 if shutil.disk_usage(folder).free<needed:
                     print('Paused: not enough space to export this part. Resume after freeing disk space.',flush=True);return
             export_part(c,folder,part,cfg)
         print('Audiobook complete:',folder/'audio',flush=True)
 
 def merge_book(folder):
-    """Create one chapter-marked M4B using a streaming FFmpeg concat of exported parts."""
+    """Encode original ordered PCM once, avoiding per-part codec padding and missing audio."""
     from production import part_title
-    folder=Path(folder);out=folder/'audio'
+    folder=Path(folder);out=folder/'audio';out.mkdir(exist_ok=True)
     with contextlib.closing(connect(folder)) as c:
-        cfg=config_for(c);rows=c.execute('SELECT * FROM exports ORDER BY part').fetchall();parts=c.execute('SELECT max(part) FROM chunks').fetchone()[0]
-        if len(rows)!=parts or not all(export_valid(out/r['filename'],r['frames']) for r in rows):raise ValueError('Complete all parts first.')
-        listing=out/'.merge.ffconcat';meta=out/'.chapters.ffmeta';tmp=out/'.audiobook.tmp.m4b'
-        listing.write_text('ffconcat version 1.0\n'+''.join(f"file '{r['filename']}'\n" for r in rows),encoding='utf-8')
+        cfg=config_for(c);rows=c.execute('SELECT DISTINCT part FROM chunks ORDER BY part').fetchall()
+        if not rows:raise ValueError('No audiobook parts')
+        parts=[r[0] for r in rows];lengths=[expected_part(c,part,cfg) for part in parts]
+        gap=b'\0\0'*int(float(cfg['gap'])*RATE);meta=out/'.chapters.ffmeta';tmp=out/'.audiobook.tmp.m4b'
         def esc(s):return str(s).replace('\\','\\\\').replace('\n',' ').replace('=','\\=').replace(';','\\;').replace('#','\\#')
-        with meta.open('w',encoding='utf-8') as f:
-            f.write(f";FFMETADATA1\ntitle={esc(cfg['title'])}\nartist={esc(cfg['author'])}\n")
-            cursor=0
-            for r in rows:
-                end=cursor+r['frames'];f.write(f"[CHAPTER]\nTIMEBASE=1/{RATE}\nSTART={cursor}\nEND={end}\ntitle={esc(part_title(c,r['part']))}\n");cursor=end
-        ffmpeg(['-f','concat','-safe','1','-i',listing,'-i',meta,'-map','0:a','-map_metadata','1','-map_chapters','1','-c:a','aac','-b:a',f"{cfg['bitrate']}k",'-f','mp4',tmp]);dest=out/'Audiobook.m4b';
-        if not export_valid(tmp,sum(r['frames'] for r in rows)):raise OSError('Merged audio failed duration/decode validation')
-        os.replace(tmp,dest);print('Merged:',dest,flush=True)
+        try:
+            with meta.open('w',encoding='utf-8') as f:
+                f.write(f";FFMETADATA1\ntitle={esc(cfg['title'])}\nartist={esc(cfg['author'])}\n")
+                cursor=0
+                for part,frames in zip(parts,lengths):
+                    end=cursor+frames;f.write(f"[CHAPTER]\nTIMEBASE=1/{RATE}\nSTART={cursor}\nEND={end}\ntitle={esc(part_title(c,part))}\n");cursor=end
+            def blocks():
+                for part in parts:yield from pcm_blocks(c,folder,part,gap)
+            encode_pcm(blocks(),['-f','ffmetadata','-i',meta,'-map','0:a','-map_metadata','1','-map_chapters','1','-c:a','aac','-b:a',f"{cfg['bitrate']}k",'-f','mp4',tmp])
+            if not export_valid(tmp,sum(lengths)):raise OSError('Merged audio failed duration/decode validation')
+            dest=out/'Audiobook.m4b';os.replace(tmp,dest);print('Merged:',dest,flush=True)
+        finally:meta.unlink(missing_ok=True);tmp.unlink(missing_ok=True)

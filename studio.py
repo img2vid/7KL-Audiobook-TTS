@@ -28,6 +28,8 @@ class Studio:
         self.button(f,'Open exported audio folder',self.book_open);self.button(f,'Open project folder',lambda:QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.book_folder()))))
         f=self.tab('Quality & backup');self.health=QLabel('Select a project and refresh.');self.health.setWordWrap(True);f.addRow(self.health);self.button(f,'Refresh project statistics and disk usage',self.health_refresh)
         self.button(f,'Generate integrity / text quality report (CSV)',lambda:self.file_task('audit','csv'))
+        self.button(f,'Verify imported script against original book',self.verify_original)
+        self.button(f,'Repair suspicious audio (then Resume)',self.repair_suspect)
         for fmt,label in [('txt','Plain text script'),('csv','Segment spreadsheet CSV'),('srt','SRT timed transcript'),('vtt','WebVTT timed transcript')]:self.button(f,'Export '+label,lambda fmt=fmt:self.file_task('transcript',fmt))
         self.button(f,'Backup complete project ZIP (includes audio)',lambda:self.file_task('backup','zip',True));self.button(f,'Backup database only (text and settings)',lambda:self.file_task('backup','zip',False))
         self.button(f,'Restore backup instructions',lambda:QMessageBox.information(self,'Restore','Extract a trusted backup into a new folder and open that folder in Library. A database-only backup will regenerate missing audio. Custom checkpoints and reference recordings must be restored separately.'))
@@ -104,3 +106,18 @@ class Studio:
     def file_task(self,action,fmt,include=True):
         path=QFileDialog.getSaveFileName(self,'Save '+action,str(self.data_dir/(action+'.'+fmt)))[0]
         if path:self.book_task(action,output=str(Path(path).with_suffix('.'+fmt)),fmt=fmt,include_audio=include)
+
+    def verify_original(self):
+        self.no_job()
+        state=a.status(self.book_folder())
+        if not state:raise ValueError('Select an imported project')
+        source=state['config'].get('source','')
+        if not Path(source).is_file():
+            source=QFileDialog.getOpenFileName(self,'Select original book')[0]
+            if not source:return
+        self.book_task('verify_source',source=source)
+
+    def repair_suspect(self):
+        self.no_job()
+        if QMessageBox.question(self,'Repair audio','Scan all rendered segments for silence, unusually short audio or damage. Suspect audio and affected exports will be discarded; the script and healthy segments are retained. Back up first if needed. Continue?')==QMessageBox.Yes:
+            self.book_task('repair')

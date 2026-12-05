@@ -9,7 +9,7 @@ class ProductionTests(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.root=Path(self.tmp.name);self.folder=self.root/'book';self.folder.mkdir();src=self.root/'book.txt';src.write_text('Hello world. '*100,encoding='utf-8');a.create_project(self.folder,src,dict(chunk=100,part_chars=300,encoding='utf-8-sig',format='wav',gap=.01,bitrate=64,title='Book',author='Author'))
     def tearDown(self):self.tmp.cleanup()
-    def fake(self,t,i):return np.zeros(480,dtype=np.float32)
+    def fake(self,t,i):return (np.sin(np.arange(24000,dtype=np.float32)*.05)*.1).astype(np.float32)
     def test_edit_invalidate(self):
         a.render(self.folder,self.fake);self.assertTrue(a.segment_path(self.folder,1).exists());p.review(self.folder,1,'Approved','ok');p.edit(self.folder,1,'Corrected text');self.assertFalse(a.segment_path(self.folder,1).exists());self.assertEqual(p.review(self.folder,1),('Unreviewed',''));seen=[];a.render(self.folder,lambda t,i:(seen.append(i),self.fake(t,i))[1]);self.assertEqual(seen,[1]);self.assertEqual(p.rows(self.folder,'Corrected')[0],1)
     def test_bulk_preview(self):
