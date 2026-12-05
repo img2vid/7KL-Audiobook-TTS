@@ -62,7 +62,7 @@ class Window(QMainWindow, Studio):
             if isinstance(w,QComboBox):
                 val=w.currentText()
                 if k=='lang':
-                    m=re.search(r'\(([^()]+)\),val);val=m[1] if m else val.strip().lower()
+                    m=re.search(r'\(([^()]+)\)$',val);val=m[1] if m else val.strip().lower()
                     if not any(s.endswith('('+val+')') for s in self.langs):raise ValueError('Select an available eSpeak voice code: '+val)
             elif isinstance(w,QLineEdit):val=w.text().strip()
             elif isinstance(w,QPlainTextEdit):val=w.toPlainText()
