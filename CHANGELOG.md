@@ -1,5 +1,10 @@
 # 3.0.0 — 7KL Audiobook TTS
 
+## 4.3.1
+- CPU-only eSpeak humanization profiles, native prosody, adaptive de-essing, warmth, dynamic leveling and peak protection.
+- Adjustable strength and original eSpeak/optional Klatt variants; applies to fallback and direct narration.
+- Retain duplicate checks and verify enhancement settings in saved audio records.
+
 ## 4.3.0
 - Independent duplicate synthesis (2–4 takes), bounded acoustic alignment, agreement voting and targeted phrase retries.
 - Additional waveform checks for gross clipping, DC offset and sustained narrow-band buzzing; controlled boundary fades and isolated impulse repair. Higher verification modes also compare an independently split reference.

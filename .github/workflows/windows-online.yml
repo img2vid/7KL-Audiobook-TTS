@@ -92,9 +92,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          tag="v4.3.0-${GITHUB_SHA:0:12}"
+          tag="v4.3.1-${GITHUB_SHA:0:12}"
           if ! gh release view "$tag" >/dev/null 2>&1; then
-            gh release create "$tag" --target "$GITHUB_SHA" --title "7KL Audiobook TTS 4.3.0 — Piper CPU" --prerelease --notes "CPU-only Piper and optional eSpeak. Bundled Piper, CPU ONNX Runtime and starter English voice. No PyTorch, CUDA or Toucan weights. Restored large language catalog and optional experimental CPU-only pronunciation bridge; clause-level checks, source verification, audio repair and decoded output validation; configurable CPU threads up to detected logical processor count. First setup may download smaller remaining dependencies."
+            gh release create "$tag" --target "$GITHUB_SHA" --title "7KL Audiobook TTS 4.3.1 — Piper CPU" --prerelease --notes "CPU-only Piper and optional eSpeak. Bundled Piper, CPU ONNX Runtime and starter English voice. No PyTorch, CUDA or Toucan weights. Restored large language catalog and optional experimental CPU-only pronunciation bridge; clause-level checks, source verification, audio repair and decoded output validation; configurable CPU threads up to detected logical processor count. First setup may download smaller remaining dependencies."
           fi
           gh release upload "$tag" release/* --clobber
   publish-native:
@@ -110,7 +110,7 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh release upload "v4.3.0-${GITHUB_SHA:0:12}" release/* --clobber
+        run: gh release upload "v4.3.1-${GITHUB_SHA:0:12}" release/* --clobber
   publish-flatpak:
     needs: [publish-windows, linux-flatpak]
     runs-on: ubuntu-22.04
@@ -124,4 +124,4 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh release upload "v4.3.0-${GITHUB_SHA:0:12}" release/* --clobber
+        run: gh release upload "v4.3.1-${GITHUB_SHA:0:12}" release/* --clobber

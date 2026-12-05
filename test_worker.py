@@ -6,6 +6,40 @@ import numpy as np
 from worker import chunks,safe_audio,espeak_audio,make_synth,voice_path,DEFAULT_VOICE,available_threads,default_threads,resolve_threads,configure_threads,THREAD_ENV
 import audiobook as a,production as p
 class Tests(unittest.TestCase):
+    def test_espeak_enhancement(self):
+        import espeak_enhance as ee
+        from narration_quality import sound_stats
+        rate=24000;t=np.arange(rate*2)/rate
+        src=(.15*np.sin(2*np.pi*180*t)+.08*np.sin(2*np.pi*6000*t)).astype(np.float32)
+        for style in ee.PROFILES:
+            out=ee.enhance(src,rate,{'espeak_style':style,'espeak_strength':80})
+            self.assertEqual(len(out),len(src));self.assertTrue(np.isfinite(out).all())
+            self.assertLessEqual(float(np.max(np.abs(out))),.901)
+            if style=='original':self.assertTrue(np.array_equal(src,out))
+            else:
+                self.assertFalse(np.array_equal(src,out))
+                self.assertLess(float(np.std(out-np.roll(out,1))),float(np.std(src-np.roll(src,1))))
+        quiet=src.copy();quiet[rate//2:rate]=0
+        enhanced=ee.enhance(quiet,rate,{})
+        self.assertLess(float(np.max(np.abs(enhanced[rate//2+1500:rate-1500]))),1e-5)
+        self.assertEqual(ee.prosody('Question?', 'cmn',{'espeak_style':'expressive'})[1],[])
+        self.assertEqual(ee.prosody('Question?', 'en',{'espeak_style':'original'})[1],[])
+        self.assertIn('-P',ee.prosody('Question?', 'en',{'espeak_style':'expressive'})[1])
+    @unittest.skipUnless(shutil.which('espeak-ng') or shutil.which('espeak') or os.name=='nt','eSpeak unavailable')
+    def test_espeak_profiles_real(self):
+        from narration_quality import sound_stats
+        text='Call me Ishmael. Some years ago, I thought I would sail about a little.'
+        cfg={'engine':'espeak','lang':'en','duration':1,'chunk':150,'verification_passes':2}
+        raw=espeak_audio(text,dict(cfg,espeak_style='original'))
+        for style in ('natural','warm','clear','expressive'):
+            x=espeak_audio(text,dict(cfg,espeak_style=style))
+            self.assertGreater(len(x),24000)
+            self.assertLess(abs(len(x)-len(raw)),len(raw)*.10)
+            self.assertGreater(sound_stats(x)['active_seconds'],1)
+            self.assertFalse(np.array_equal(x,raw))
+        x=make_synth(dict(cfg,espeak_style='natural'),1)(text)
+        self.assertGreater(len(x),24000)
+        print('Real enhanced eSpeak with duplicate verification:',len(x),'samples',flush=True)
     def test_thread_budget(self):
         with patch('worker.available_threads',return_value=16),patch.dict(os.environ):
             self.assertEqual(default_threads(),2)

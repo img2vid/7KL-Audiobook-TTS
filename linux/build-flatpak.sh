@@ -19,5 +19,5 @@ flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flath
 flatpak install --user --noninteractive -y flathub org.freedesktop.Platform//25.08 org.freedesktop.Sdk//25.08
 cd "$work"
 flatpak-builder --user --force-clean --disable-rofiles-fuse --repo="$work/repo" "$work/build" "$id.json"
-flatpak build-bundle "$work/repo" "$dist/7KL-Audiobook-TTS-4.3.0-x86_64.flatpak" "$id" master --runtime-repo=https://flathub.org/repo/flathub.flatpakrepo
+flatpak build-bundle "$work/repo" "$dist/7KL-Audiobook-TTS-4.3.1-x86_64.flatpak" "$id" master --runtime-repo=https://flathub.org/repo/flathub.flatpakrepo
 (cd "$dist"; sha256sum ./*.flatpak ./*.tar.gz > SHA256SUMS-flatpak.txt)

@@ -8,6 +8,7 @@ from PyQt5.QtWidgets import *
 from studio import Studio
 from worker import languages, DEFAULT_VOICE, voice_path, espeak_codes, available_threads, default_threads, resolve_threads, THREAD_ENV
 import wide_languages as wide
+import espeak_enhance as ee
 ROOT=Path(__file__).resolve().parent; UP=ROOT/'upstream'
 DATA=Path(os.environ.get('TOUCAN_DATA',str(Path.home()/'ToucanDesktopData'))).resolve()
 DATA.mkdir(parents=True,exist_ok=True)
@@ -92,6 +93,10 @@ class Window(QMainWindow, Studio):
         s['piper_voice']=self.combo(f,'Piper voice ID',[DEFAULT_VOICE],editable=True)
         s['model']=self.line(f,'Optional local Piper .onnx file (with .onnx.json)',mode='open')
         s['lang']=self.lang(f,'eSpeak language (backup engine)')
+        s['espeak_style']=self.combo(f,'eSpeak voice enhancement',['natural','warm','clear','expressive','original'])
+        s['espeak_strength']=self.num(f,'eSpeak enhancement strength (%)',65,0,100,5)
+        s['espeak_variant']=self.combo(f,'eSpeak voice variant',list(ee.VARIANTS))
+        tip=QLabel('Natural softens harshness and evens volume; Warm adds body; Clear preserves crisp consonants; Expressive adds modest intonation in selected non-tonal languages. Original bypasses processing. Applies to eSpeak and optional backup only.');tip.setWordWrap(True);f.addRow(tip)
         s['speaker']=self.num(f,'Piper speaker number',0,0,1000)
         s['duration']=self.num(f,'Duration scale (higher = slower)',1.,.5,2.,.1)
         s['chunk']=self.num(f,'Max characters per segment',150,50,250,25)

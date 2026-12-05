@@ -328,6 +328,9 @@ def ensure_quality_proof(c):
 def quality_signature(cfg,text):
     from narration_quality import QUALITY_REVISION,quality_options,verification_passes
     settings={k:cfg.get(k) for k in ('engine','piper_voice','model','lang','speaker','duration','chunk','target','language_mode','g2p_hint','lexicon','lexicon_sha256','espeak_backup')}
+    if cfg.get('engine')=='espeak' or cfg.get('espeak_backup'):
+        from espeak_enhance import REVISION,options
+        settings['espeak_enhancement']=(REVISION,options(cfg))
     settings.update(revision=QUALITY_REVISION,quality=quality_options(cfg),passes=verification_passes(cfg),text=text)
     return hashlib.sha256(json.dumps(settings,sort_keys=True,ensure_ascii=False).encode('utf-8')).hexdigest()
 

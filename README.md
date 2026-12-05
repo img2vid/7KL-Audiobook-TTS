@@ -13,7 +13,7 @@
 | Fedora | .rpm |
 | Other Linux | .AppImage or .flatpak |
 
-Choose the **4.3.0 Piper CPU** preview. The older Toucan/CUDA releases are historical versions. No GPU, Vulkan, CUDA, PyTorch or neural training is required.
+Choose the **4.3.1 Piper CPU** preview. The older Toucan/CUDA releases are historical versions. No GPU, Vulkan, CUDA, PyTorch or neural training is required.
 
 ## Make an audiobook
 
@@ -73,7 +73,7 @@ For an existing project:
 
 The exact opening paragraph of *Moby-Dick* by Herman Melville is included as a public-domain regression fixture. The checks cannot verify spoken words or guarantee flawless pronunciation, especially with experimental extended languages.
 
-## Continuous silence repair (4.3.0)
+## Continuous silence repair (4.3.1)
 
 The silence detector is always on for Piper and eSpeak narration. In Speech & batch, set **Unexpected silence limit** (default 1.0 seconds; range 0.6–2.0) and **Automatic retries per phrase** (default 5; range 1–20). The engine retries a defective phrase, splits it at safe boundaries if needed, and retries the whole saved segment if its final WAV still fails. Resume automatically scans existing segments, keeps healthy ones, and regenerates suspect ones. Each part is scanned again before export. The decoded output is compared to the original PCM to detect new silent gaps; intentionally configured inter-segment pauses are retained. Failed exports are retried up to three times. If the repair budget is exhausted, the job stops and the affected segment stays pending; Resume retries it. No failed segment is counted as complete. More aggressive thresholds may flag natural pauses or slow speech; the checks do not verify individual spoken words. Optional eSpeak backup remains opt-in. Existing projects use the current quality preferences when resumed, while keeping their saved voice settings.
 
@@ -86,3 +86,11 @@ With 3 or 4 takes, stricter alignment is used and longer phrases also receive a 
 Only one accepted waveform is written. Quality verification records bind each saved WAV's hash to its exact script and quality settings. On Resume, old unverified or changed segments are regenerated; previously verified segments are reused. Back up older projects before the first resume, because the old narration is replaced as it is checked. Changing the verification settings can invalidate earlier records. This will be slower than single-pass generation, especially on older CPUs, but uses only CPU memory for a few short takes at a time.
 
 **Limit:** Agreement between acoustic takes is not speech recognition, and two takes can repeat the same missing word or incorrect pronunciation. Deterministic eSpeak takes may be identical. A stubborn passage remains pending after bounded retries rather than looping forever.
+
+## More natural eSpeak narration (4.3.1)
+
+Piper remains the default. eSpeak now uses a built-in CPU-only enhancement layer by default (Natural, 65% strength), including gentle equalization, adaptive de-essing, bounded dynamic leveling, peak protection and modest native pitch variation for selected non-tonal languages. It does not use a neural voice conversion model, add artificial breaths or reverb, or remove quiet consonants. The post-processing preserves sample count; native prosody can change original synthesis timing slightly.
+
+In **Speech & batch**, choose eSpeak and select **Natural**, **Warm**, **Clear**, **Expressive** or **Original**. Adjust strength from 0–100%; select an optional eSpeak voice variant (including Klatt) if desired. Original with default variant gives the original eSpeak synthesis controls, with the existing safety and verification checks still active. The same settings apply when Piper's explicitly enabled eSpeak backup is used. Language-specific pronunciation is not replaced, and native intonation changes are restricted to a small allowlist to protect tonal languages. This improves the acoustic presentation but cannot make rule-based eSpeak indistinguishable from natural human speech.
+
+For existing projects use **Change voice / regenerate project** to apply new voice settings. Existing eSpeak or fallback projects without a matching enhancement verification record are regenerated on Resume, so back up old narration first. Piper-only projects do not require a new verification record for this change.

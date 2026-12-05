@@ -4,6 +4,7 @@ import os, sys, json, re, shutil, subprocess, tempfile, wave, contextlib, traceb
 from pathlib import Path
 import wide_languages as wide
 import narration_quality as nq
+import espeak_enhance as ee
 ROOT=Path(__file__).resolve().parent
 DATA=Path(os.environ.get('TOUCAN_DATA',str(Path.home()/'ToucanDesktopData'))).resolve()
 DEFAULT_VOICE='en_US-ljspeech-medium'
@@ -89,14 +90,18 @@ def espeak_audio(text,cfg):
     exe=espeak_exe()
     voice=ISO.get(cfg.get('lang','en'),cfg.get('lang','en'))
     speed=int(max(80,min(350,175/max(.5,float(cfg.get('duration',1))))))
+    voice,prosody=ee.prosody(text,voice,cfg,supports_range='espeak-ng' in Path(exe).name.lower())
     with tempfile.TemporaryDirectory(prefix='7kl-speech-') as t:
         source=Path(t)/'text.txt';out=Path(t)/'speech.wav'
         source.write_text(text,encoding='utf-8')
-        res=subprocess.run([exe,'-b','1','-v',voice,'-s',str(speed),'-f',str(source),'-w',str(out)],env=espeak_env(exe),capture_output=True,timeout=120,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+        res=subprocess.run([exe,'-b','1','-v',voice,'-s',str(speed),*prosody,'-f',str(source),'-w',str(out)],env=espeak_env(exe),capture_output=True,timeout=120,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
         if res.returncode or not out.is_file():raise RuntimeError(res.stderr.decode('utf-8','replace') or 'eSpeak could not synthesize this voice')
         with wave.open(str(out),'rb') as w:
             if w.getnchannels()!=1 or w.getsampwidth()!=2:raise ValueError('Unexpected eSpeak waveform format')
             rate=w.getframerate();data=np.frombuffer(w.readframes(w.getnframes()),dtype='<i2').astype(np.float32)/32768
+        # Validate before and after enhancement so processing cannot mask an engine failure.
+        nq.artifact_check(data,rate)
+        data=ee.enhance(data,rate,cfg)
         return safe_audio(data,rate)
 def np_espeak_checked(text,cfg):
     import numpy as np
@@ -134,7 +139,7 @@ def make_synth(cfg,threads=None):
     if cfg.get('engine')=='espeak':
         print('eSpeak renders one phrase at a time; CPU thread budget applies mainly to Piper and NumPy.',flush=True)
         mode,code=wide.route(cfg,'',espeak_codes())
-        print('eSpeak route:',mode,code,flush=True)
+        print('eSpeak route:',mode,code,'; enhancement:',ee.options(cfg),flush=True)
         return lambda text: np_espeak_checked(text,dict(cfg,lang=code))
     if cfg.get('engine')!='piper':raise ValueError('Old neural project. Use Change voice / regenerate project before resuming.')
     from piper.voice import PiperVoice
@@ -177,7 +182,9 @@ def make_synth(cfg,threads=None):
     if cfg.get('espeak_backup') and mode=='native':
         target=cfg.get('target') or wide.voice_language(path.stem,raw)
         direct=wide.native_espeak(target,espeak_codes())
-        if direct:backup=lambda text:espeak_audio(nq.spoken_text(text),dict(cfg,lang=direct))
+        if direct:
+            print('eSpeak backup enhancement:',ee.options(cfg),flush=True)
+            backup=lambda text:espeak_audio(nq.spoken_text(text),dict(cfg,lang=direct))
         else:print('No matching eSpeak backup for this target language.',flush=True)
     def render_phrase(piece):
         if mode=='native':
