@@ -6,7 +6,8 @@ from PyQt5.QtCore import QProcess, Qt, QUrl, QProcessEnvironment, QTimer
 from PyQt5.QtGui import QDesktopServices, QFont, QTextCursor, QIcon
 from PyQt5.QtWidgets import *
 from studio import Studio
-from worker import languages, DEFAULT_VOICE, voice_path
+from worker import languages, DEFAULT_VOICE, voice_path, espeak_codes
+import wide_languages as wide
 ROOT=Path(__file__).resolve().parent; UP=ROOT/'upstream'
 DATA=Path(os.environ.get('TOUCAN_DATA',str(Path.home()/'ToucanDesktopData'))).resolve()
 DATA.mkdir(parents=True,exist_ok=True)
@@ -14,9 +15,9 @@ DATA.mkdir(parents=True,exist_ok=True)
 class Window(QMainWindow, Studio):
     def __init__(self):
         super().__init__();self.setWindowTitle('7KL Audiobook TTS');self.resize(1150,850)
-        self.data_dir=DATA;self.tab_ids={};self.langs=languages();self.process=None;self.jobfile=None;self.last=None;self.batch=[]
+        self.data_dir=DATA;self.tab_ids={};self.langs=languages();self.espeak_codes=espeak_codes();self.process=None;self.jobfile=None;self.last=None;self.batch=[]
         main=QWidget();self.setCentralWidget(main);v=QVBoxLayout(main)
-        top=QHBoxLayout(); title=QLabel('7KL Audiobook TTS');title.setFont(QFont('Segoe UI',20,QFont.Bold));top.addWidget(title);top.addStretch();top.addWidget(QLabel(f'{len(self.langs):,} eSpeak voices · Piper CPU'))
+        top=QHBoxLayout(); title=QLabel('7KL Audiobook TTS');title.setFont(QFont('Segoe UI',20,QFont.Bold));top.addWidget(title);top.addStretch();top.addWidget(QLabel(f'{len(wide.CATALOG):,} language entries · Piper CPU'))
         v.addLayout(top);bar=QHBoxLayout();bar.addWidget(QLabel('CPU-only · no graphics accelerator'));bar.addWidget(QLabel('CPU threads'));self.threads=QSpinBox();self.threads.setRange(1,2);self.threads.setValue(2);bar.addWidget(self.threads);self.offline=QCheckBox('Offline (disable voice downloads)');self.offline.setChecked(True);bar.addWidget(self.offline);bar.addStretch();v.addLayout(bar)
         workspace=QHBoxLayout();self.navigation=QListWidget();self.navigation.setMaximumWidth(205);self.navigation.setMinimumWidth(160);workspace.addWidget(self.navigation);self.tabs=QTabWidget();self.tabs.tabBar().hide();workspace.addWidget(self.tabs,1);v.addLayout(workspace,4)
         self.audiobooks();self.build_studio();self.synthesis();self.tools();self.tabs.setCurrentIndex(0);self.navigation.setCurrentRow(0);self.navigation.currentRowChanged.connect(self.tabs.setCurrentIndex);self.tabs.currentChanged.connect(self.navigation.setCurrentRow)
@@ -61,9 +62,10 @@ class Window(QMainWindow, Studio):
         for k,w in d.items():
             if isinstance(w,QComboBox):
                 val=w.currentText()
-                if k=='lang':
+                if k in ('lang','target'):
                     m=re.search(r'\(([^()]+)\)$',val);val=m[1] if m else val.strip().lower()
-                    if not any(s.endswith('('+val+')') for s in self.langs):raise ValueError('Select an available eSpeak voice code: '+val)
+                    if k=='lang' and val not in self.espeak_codes:raise ValueError('Select an available eSpeak voice code: '+val)
+                    if k=='target' and val not in wide.CATALOG:raise ValueError('Select a catalog language: '+val)
             elif isinstance(w,QLineEdit):val=w.text().strip()
             elif isinstance(w,QPlainTextEdit):val=w.toPlainText()
             elif isinstance(w,QCheckBox):val=w.isChecked()
@@ -74,6 +76,16 @@ class Window(QMainWindow, Studio):
         f=self.tab('Speech & batch');s={};self.s=s
         s['text']=self.text(f,'Text','Hello! Welcome to 7KL Audiobook TTS.');self.button(f,'Load text',lambda:self.load_text(s['text']))
         s['engine']=self.combo(f,'Speech engine',['piper','espeak'])
+        self.target_labels={}
+        available={wide.iso3(x) for x in self.espeak_codes}
+        for code,(name,_) in wide.CATALOG.items():
+            self.target_labels[code]=f'{name} — '+('eSpeak available' if wide.iso3(code) in available else 'extended / check Piper')+f' ({code})'
+        s['target']=self.combo(f,'Target language',sorted(self.target_labels.values(),key=str.casefold),self.target_labels['eng'],editable=True)
+        s['language_mode']=self.combo(f,'Pronunciation mode',['native','hybrid','transphone','custom'])
+        explanation=QLabel('Native: matching Piper voice or eSpeak. Hybrid: eSpeak phonemes through Piper, or explicit surrogate. Transphone: experimental CPU pronunciation model for more languages. Custom: IPA text or your own JSON rules. Extended results are approximate, not native voices.');explanation.setWordWrap(True);f.addRow(explanation)
+        s['g2p_hint']=self.line(f,'Optional trained ISO-639-3 pronunciation surrogate')
+        s['lexicon']=self.line(f,'Optional custom IPA dictionary / rules (JSON)',mode='open')
+        self.button(f,'Show language route / related voices',self.show_language_route)
         s['piper_voice']=self.combo(f,'Piper voice ID',[DEFAULT_VOICE],editable=True)
         s['model']=self.line(f,'Optional local Piper .onnx file (with .onnx.json)',mode='open')
         s['lang']=self.lang(f,'eSpeak language (backup engine)')
@@ -86,6 +98,13 @@ class Window(QMainWindow, Studio):
         self.button(f,'Generate speech',self.synth);self.button(f,'Play last WAV',self.play)
         self.button(f,'Choose text files and batch export WAVs',self.batch_synth)
         self.refresh_voices()
+    def show_language_route(self):
+        cfg=self.values(self.s);target=cfg['target']
+        direct=wide.native_espeak(target,self.espeak_codes)
+        candidates=[wide.iso3(x) for x in self.espeak_codes]
+        related=wide.nearest(target,candidates,5)
+        text=f"{wide.CATALOG[target][0]} ({target})\nNative eSpeak voice: {direct or 'none'}\nRelated eSpeak language codes: {', '.join(related) or 'none'}\nExtended pronunciation model: {'installed' if wide.model_ready(DATA) else 'not installed'}\nA related language is not a native voice. Preview speech before rendering a book."
+        QMessageBox.information(self,'Language availability',text)
     def refresh_voices(self):
         old=self.s['piper_voice'].currentText();names={DEFAULT_VOICE}
         for folder in (ROOT/'voices',DATA/'voices'):
@@ -158,6 +177,13 @@ class Window(QMainWindow, Studio):
                 if path.suffix.lower()!='.onnx' or not path.is_file() or not path.with_suffix('.onnx.json').is_file():raise ValueError('Select a Piper .onnx model with its matching .onnx.json file')
                 cfg['model']=str(path)
             else:voice_path(cfg['piper_voice'])
+        if cfg['lexicon']:
+            import hashlib
+            lex=Path(cfg['lexicon']).expanduser().resolve();wide.Lexicon(lex)
+            cfg['lexicon']=str(lex);cfg['lexicon_sha256']=hashlib.sha256(lex.read_bytes()).hexdigest()
+        else:cfg['lexicon_sha256']=''
+        if cfg['language_mode']!='native':
+            if QMessageBox.question(self,'Experimental pronunciation','This mode may pronounce words incorrectly or substitute unsupported sounds. It is not native-language speech. Continue?')!=QMessageBox.Yes:raise ValueError('Experimental pronunciation cancelled')
         return cfg
     def change_book_voice(self):
         self.no_job()
@@ -183,12 +209,19 @@ class Window(QMainWindow, Studio):
         f=self.tab('Models & tools')
         f.addRow(QLabel('Piper and an English voice are included. More voices can be downloaded individually. Disable offline mode first. Check each voice model card before use.'))
         self.voice_download=self.line(f,'Piper voice ID',DEFAULT_VOICE)
+        self.button(f,'Download extended pronunciation model (~80 MiB)',self.download_extended)
+        self.button(f,'Save sample IPA rules file',self.save_ipa_rules)
         self.button(f,'Refresh online voice catalog (IDs in log)',lambda:self.start('catalog',{}))
         self.button(f,'Download selected voice',lambda:self.start('models',{'voice':self.voice_download.text().strip()}))
         self.button(f,'Refresh installed voice selector',self.refresh_voices)
         self.button(f,'Run CPU diagnostics',lambda:self.start('diagnostics',{}))
         self.button(f,'Open user data folder',lambda:QDesktopServices.openUrl(QUrl.fromLocalFile(str(DATA))))
         self.button(f,'Read project documentation',lambda:QDesktopServices.openUrl(QUrl.fromLocalFile(str(ROOT/'README.md'))))
+    def download_extended(self):
+        if QMessageBox.question(self,'Extended pronunciation model','Download the original Transphone model directly from its author? This is experimental pronunciation, not native TTS. Review the upstream model terms before using it commercially: https://github.com/xinjli/transphone')==QMessageBox.Yes:self.start('extended_model',{})
+    def save_ipa_rules(self):
+        p=QFileDialog.getSaveFileName(self,'Save example IPA rules',str(DATA/'ipa-rules.json'),'JSON (*.json)')[0]
+        if p:Path(p).write_text(json.dumps({'words':{'hello':'həloʊ'},'rules':{'sh':'ʃ','a':'a','b':'b','e':'e','i':'i','o':'o','u':'u'}},ensure_ascii=False,indent=2),encoding='utf-8')
     def start(self,kind,j,output=None):
         if self.process:raise RuntimeError('A job is already running')
         j.update(kind=kind,device='cpu',threads=self.threads.value(),offline=self.offline.isChecked());self.pending=output

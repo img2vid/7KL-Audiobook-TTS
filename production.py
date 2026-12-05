@@ -173,7 +173,7 @@ def summary(folder):
 
 def change_voice(folder,settings):
     """Explicit migration; never mix previous neural audio with new voice."""
-    allowed={'engine','piper_voice','model','lang','speaker','duration','chunk','gap'}
+    allowed={'engine','piper_voice','model','lang','speaker','duration','chunk','gap','target','language_mode','g2p_hint','lexicon','lexicon_sha256'}
     if settings.get('engine') not in ('piper','espeak'):raise ValueError('Invalid engine')
     with a.project_lock(folder),contextlib.closing(a.connect(folder)) as c:
         ensure(c);cfg=a.config_for(c)

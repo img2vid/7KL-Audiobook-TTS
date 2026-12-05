@@ -2,6 +2,7 @@
 """CPU-only Piper/eSpeak audiobook worker. No PyTorch or GPU runtime."""
 import os, sys, json, re, shutil, subprocess, tempfile, wave, contextlib, traceback, urllib.request
 from pathlib import Path
+import wide_languages as wide
 ROOT=Path(__file__).resolve().parent
 DATA=Path(os.environ.get('TOUCAN_DATA',str(Path.home()/'ToucanDesktopData'))).resolve()
 DEFAULT_VOICE='en_US-ljspeech-medium'
@@ -27,14 +28,16 @@ def espeak_env(exe):
     for d in (parent,parent.parent,Path('/app/share')):
         if (d/'espeak-ng-data').is_dir():env['ESPEAK_DATA_PATH']=str(d);break
     return env
-def languages():
+def espeak_codes():
     exe=espeak_exe()
     res=subprocess.run([exe,'--voices'],env=espeak_env(exe),capture_output=True,timeout=20,check=True,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
     result={}
     for line in res.stdout.decode('utf-8','replace').splitlines()[1:]:
         fields=line.split()
         if len(fields)>=4 and fields[0].isdigit():result.setdefault(fields[1],fields[3].replace('_',' '))
-    return sorted([f'{v} ({k})' for k,v in result.items()],key=str.casefold)
+    return result
+def languages():
+    return sorted([f'{v} ({k})' for k,v in espeak_codes().items()],key=str.casefold)
 def safe_audio(samples,rate):
     import numpy as np
     a=np.asarray(samples,dtype=np.float32).reshape(-1)
@@ -97,14 +100,19 @@ def make_synth(cfg,threads=2):
     n=max(1,min(2,int(threads or 2)))
     for k in ('OMP_NUM_THREADS','OPENBLAS_NUM_THREADS','MKL_NUM_THREADS','NUMEXPR_NUM_THREADS'):os.environ[k]=str(n)
     if cfg.get('engine')=='espeak':
-        return lambda text:espeak_audio(text,cfg)
+        mode,code=wide.route(cfg,'',espeak_codes())
+        print('eSpeak route:',mode,code,flush=True)
+        return lambda text:espeak_audio(text,dict(cfg,lang=code))
     if cfg.get('engine')!='piper':raise ValueError('Old neural project. Use Change voice / regenerate project before resuming.')
     from piper.voice import PiperVoice
     from piper.config import PiperConfig,SynthesisConfig
     import onnxruntime as ort
     import numpy as np
     path=Path(cfg['model']) if cfg.get('model') else voice_path(cfg.get('piper_voice',DEFAULT_VOICE))
-    with path.with_suffix('.onnx.json').open(encoding='utf-8') as stream:config=PiperConfig.from_dict(json.load(stream))
+    with path.with_suffix('.onnx.json').open(encoding='utf-8') as stream:raw=json.load(stream)
+    config=PiperConfig.from_dict(raw)
+    mode,code=wide.route(cfg,wide.voice_language(cfg.get('piper_voice',path.stem),raw),espeak_codes() if cfg.get('target') else {})
+    print('Pronunciation route:',mode,code or cfg.get('target',''),flush=True)
     opts=ort.SessionOptions();opts.intra_op_num_threads=n;opts.inter_op_num_threads=1
     opts.execution_mode=ort.ExecutionMode.ORT_SEQUENTIAL
     opts.enable_cpu_mem_arena=False;opts.enable_mem_pattern=False
@@ -112,11 +120,40 @@ def make_synth(cfg,threads=2):
     voice=PiperVoice(session=session,config=config,use_tashkeel=False)
     print(f'Piper CPU only: {path.name}; {n} thread(s); {config.sample_rate} Hz',flush=True)
     syn=SynthesisConfig(length_scale=float(cfg.get('duration',1)),speaker_id=int(cfg.get('speaker',0)),volume=.85)
+    phonemizer=None
+    if mode in ('hybrid','hybrid-surrogate'):
+        from piper.phonemize_espeak import EspeakPhonemizer
+        phonemizer=EspeakPhonemizer(voice.espeak_data_dir)
+        print('Experimental cross-language Piper rendering:',code,flush=True)
+    lex=None
+    if cfg.get('lexicon'):
+        if cfg.get('lexicon_sha256'):
+            import hashlib
+            if hashlib.sha256(Path(cfg['lexicon']).read_bytes()).hexdigest()!=cfg['lexicon_sha256']:raise ValueError('Pronunciation file changed; use Change voice / regenerate project.')
+        lex=wide.Lexicon(cfg['lexicon'])
+    g2p=None;tag=None
+    if mode=='transphone':
+        if not wide.model_ready(DATA):raise FileNotFoundError('Download Extended pronunciation model in Models & tools first.')
+        g2p=wide.G2P(wide.model_folder(DATA))
+        tag=g2p.select_tag(cfg['target'],cfg.get('g2p_hint',''))
+        print('Experimental Transphone G2P:',cfg['target'],'via trained tag',tag,'; Piper voice',path.name,flush=True)
     def synth(text):
         pieces=[]
         for piece in chunks(text, min(250,int(cfg.get('chunk',150)))):
-            for audio in voice.synthesize(piece,syn_config=syn):
-                pieces.append(safe_audio(audio.audio_float_array,audio.sample_rate))
+            if mode=='native':
+                for audio in voice.synthesize(piece,syn_config=syn):
+                    pieces.append(safe_audio(audio.audio_float_array,audio.sample_rate))
+            else:
+                if phonemizer:sentences=[''.join(x) for x in phonemizer.phonemize(code,piece)]
+                elif g2p:sentences=[g2p.phonemize(piece,tag,lex)]
+                elif lex:sentences=[lex.phonemize(piece)]
+                else:sentences=[piece]
+                for ipa in sentences:
+                    phones=wide.compatible_phones(ipa,config.phoneme_id_map)
+                    audio=voice.phoneme_ids_to_audio(voice.phonemes_to_ids(phones),syn)
+                    peak=float(np.max(np.abs(audio))) if audio.size else 0
+                    if peak>1e-6:audio=audio/peak*.85
+                    pieces.append(safe_audio(audio,config.sample_rate))
         if not pieces:raise ValueError('Piper produced no audio')
         return np.concatenate(pieces)
     return synth
@@ -142,6 +179,9 @@ def run(j):
             synth=make_synth(cfg,j.get('threads',2))
             render(folder,lambda t,i:synth(t),int(j.get('session_limit',0)),j.get('pause_file'),min_free=128*1024**2)
         return
+    if kind=='extended_model':
+        if j.get('offline'):raise ValueError('Disable offline mode to download the extended pronunciation model')
+        wide.download_model(DATA);return
     if kind=='models':
         if j.get('offline'):raise ValueError('Disable offline mode to download voices')
         download_voice(j['voice'],revision='main');return
@@ -156,7 +196,7 @@ def run(j):
         import onnxruntime as ort
         print('CPU-only inference; available ONNX providers:',ort.get_available_providers())
         for name in ('piper-tts','onnxruntime','numpy','PyQt5','pypdf','imageio-ffmpeg'):print(name,m.version(name))
-        print('eSpeak:',espeak_exe());print('Default voice:',voice_path(DEFAULT_VOICE));print('Free disk:',shutil.disk_usage(DATA).free//1024**2,'MiB')
+        print('eSpeak:',espeak_exe());print('Default voice:',voice_path(DEFAULT_VOICE));print('Free disk:',shutil.disk_usage(DATA).free//1024**2,'MiB');print('Language catalog:',len(wide.CATALOG),'entries; extended model ready:',wide.model_ready(DATA))
         return
     if kind=='synth':
         import numpy as np
