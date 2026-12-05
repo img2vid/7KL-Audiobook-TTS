@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-only
 set -Eeuo pipefail
-source_dir="$(cd -- "$(dirname -- "$0")" && pwd)"
+source_dir="$(cd -- "$(dirname -- "$(readlink -f -- "$0")")" && pwd)"
 base="${XDG_DATA_HOME:-$HOME/.local/share}/7kl-audiobook-tts"
 mkdir -p "$base"
 export TOUCAN_DATA="${TOUCAN_DATA:-$base/data}"
@@ -61,7 +61,7 @@ if [[ ! -f "$venv/.ready" ]]; then
     cd "$app/upstream"
     "$venv/bin/python" -c 'import torch, torchaudio, soundfile, speechbrain, gradio, transphone; from phonemizer.backend import EspeakBackend; assert EspeakBackend.is_available(), "Install eSpeak NG shared library"; from InferenceInterfaces.ToucanTTSInterface import ToucanTTSInterface'
   )
-  QT_QPA_PLATFORM=offscreen "$venv/bin/python" -c "import sys;sys.path.insert(0,'$app');from PyQt5.QtWidgets import QApplication;from desktop import Window; a=QApplication([]);w=Window();assert len(w.langs)>7000"
+  (cd "$app"; QT_QPA_PLATFORM=offscreen "$venv/bin/python" -c 'from PyQt5.QtWidgets import QApplication;from desktop import Window; a=QApplication([]);w=Window();assert len(w.langs)>7000')
   touch "$venv/.ready"
 fi
 if command -v ffmpeg >/dev/null 2>&1; then export IMAGEIO_FFMPEG_EXE="$(command -v ffmpeg)"; fi
