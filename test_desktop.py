@@ -49,7 +49,7 @@ class DesktopTests(unittest.TestCase):
         self.assertTrue(process.waitForFinished(15000))
         self.assertEqual(window.status.text(), 'Completed')
         self.assertTrue((folder / 'book.sqlite3').exists())
-        self.assertEqual(window.library.item(0).text(), str(folder))
+        self.assertTrue(folder.samefile(window.library.item(0).text()))
         window.library_load()
         self.assertEqual(window.library.count(), 1)
 
