@@ -34,7 +34,7 @@ AppImage and native packages need host eSpeak NG, FFmpeg, XCB and Qt/OpenGL runt
 Install requirements-cpu.txt, eSpeak NG and any required host Qt libraries. Run:
 
 ```bash
-python -m unittest test_worker test_audiobook test_production test_wide_languages test_narration_quality
+python -m unittest discover
 ```
 
 The real voice tests require the starter voice in voices/ or the user's voice cache. The original optional pronunciation-model test uses SEVENKL_TEST_G2P=1; the real Piper phoneme bridge test additionally uses SEVENKL_TEST_PIPER_BRIDGE=1. No GPU is necessary.
