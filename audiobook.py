@@ -47,8 +47,31 @@ def atomic_output(destination):
         temporary.unlink(missing_ok=True)
 
 def split_text(text,limit):
-    from narration_quality import split_preserving
-    yield from split_preserving(text,limit)
+    # The old character limit remains in project metadata for compatibility.
+    from narration_quality import split_sentences
+    yield from split_sentences(text)
+
+def sentence_sections(source,encoding='utf-8-sig'):
+    """Keep incomplete sentences across text blocks, pages and extraction groups."""
+    from narration_quality import split_sentences
+    pending='';label=None
+    raw=Path(source).suffix.lower() in ('.txt','.md')
+    for section,text in sections(source,encoding):
+        if not text.strip():
+            if pending:pending+=text or '\n'
+            continue
+        combined=pending+('' if raw else '\n')+text if pending else text
+        pieces=iter(split_sentences(combined))
+        previous=next(pieces,None)
+        if previous is None:continue
+        current_label=label or section
+        for piece in pieces:
+            yield current_label,previous
+            current_label=section
+            previous=piece
+        pending=previous+combined[len(combined.rstrip()):]
+        label=current_label
+    if pending.strip():yield label,pending.strip()
 
 class HTMLText(html.parser.HTMLParser):
     def __init__(self):super().__init__(convert_charrefs=True);self.parts=[];self.skip=0
@@ -167,11 +190,11 @@ def create_project(folder,source,config):
             for section,text in sections(source,config['encoding']):
                 extracted=canonical(text);source_hash.update(extracted.encode('utf-8'));source_chars+=len(extracted)
                 if not extracted:empty_sections+=1
-                for piece in split_text(text,limit):
-                    if used and used+len(piece)>target:part+=1;used=0
-                    preserved=canonical(piece);script_hash.update(preserved.encode('utf-8'));script_chars+=len(preserved)
-                    i+=1;used+=len(piece);c.execute('INSERT INTO chunks VALUES(?,?,?,?,NULL)',(i,part,section,piece))
-                    if i%1000==0: c.commit();print(f'Imported {i} segments',flush=True)
+            for section,piece in sentence_sections(source,config['encoding']):
+                if used and used+len(piece)>target:part+=1;used=0
+                preserved=canonical(piece);script_hash.update(preserved.encode('utf-8'));script_chars+=len(preserved)
+                i+=1;used+=len(piece);c.execute('INSERT INTO chunks VALUES(?,?,?,?,NULL)',(i,part,section,piece))
+                if i%1000==0: c.commit();print(f'Imported {i} sentences',flush=True)
             if not i:raise ValueError('No readable text found. Scanned books require OCR first.')
             if source_hash.digest()!=script_hash.digest() or source_chars!=script_chars:raise ValueError('Imported text coverage mismatch')
             c.execute('INSERT INTO meta VALUES (?,?)',('import_integrity',json.dumps({'sha256':source_hash.hexdigest(),'non_whitespace_chars':source_chars,'empty_sections':empty_sections})))

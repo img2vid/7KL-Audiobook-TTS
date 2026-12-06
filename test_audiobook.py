@@ -15,6 +15,14 @@ class BookTests(unittest.TestCase):
     def fake(self,text,i):return np.sin(np.arange(480)*.05)*.1
     def test_split(self):
         pieces=list(a.split_text(self.text,100));self.assertTrue(all(0<len(p)<=100 for p in pieces));self.assertEqual(''.join(''.join(pieces).split()),''.join(self.text.split()))
+    def test_sentence_import_ignores_character_limit_and_read_blocks(self):
+        long_sentence='Mary '+('walked through the garden, ' * 1500)+'and came home.'
+        self.src.write_text('Dr. Smith arrived. '+long_sentence+' She read a book.',encoding='utf-8')
+        self.init()
+        with contextlib.closing(a.connect(self.folder)) as c:
+            rows=[r[0] for r in c.execute('SELECT text FROM chunks ORDER BY id')]
+        self.assertEqual(rows,['Dr. Smith arrived.',long_sentence,'She read a book.'])
+
     def test_resume_after_failure_and_session_limit(self):
         self.init();seen=[]
         def fail(text,i):

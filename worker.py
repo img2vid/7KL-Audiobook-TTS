@@ -160,10 +160,10 @@ def espeak_audio(text,cfg):
         return safe_audio(data,rate)
 def np_espeak_checked(text,cfg):
     import numpy as np
-    pieces=list(nq.split_preserving(text,min(120,int(cfg.get('chunk',150))),clauses=True))
+    pieces=list(nq.split_sentences(text))
     if not pieces:raise ValueError('Empty narration text')
     gap,attempts=nq.quality_options(cfg)
-    result=nq.join_checked([nq.render_checked(piece,lambda s:espeak_audio(nq.spoken_text(s),cfg),attempts=attempts,max_gap=gap,passes=nq.verification_passes(cfg)) for piece in pieces])
+    result=nq.join_checked([nq.render_checked(piece,lambda s:espeak_audio(nq.spoken_text(s),cfg),attempts=attempts,max_gap=gap,passes=nq.verification_passes(cfg),whole_sentence=True) for piece in pieces])
     return nq.checked_speech(result,text,max_gap=gap,strict_edges=True)
 
 THREAD_ENV=('OMP_NUM_THREADS','OPENBLAS_NUM_THREADS','MKL_NUM_THREADS','NUMEXPR_NUM_THREADS','BLIS_NUM_THREADS')
@@ -307,14 +307,13 @@ def make_synth(cfg,threads=None):
         if not audio_parts:raise nq.SpeechQualityError('Piper returned no spoken audio')
         return nq.join_checked(audio_parts)
     def synth(text):
-        limit=min(120,int(cfg.get('chunk',150)))
-        phrases=list(nq.split_preserving(text,limit,clauses=mode!='custom'))
+        phrases=[text.strip()] if mode=='custom' else list(nq.split_sentences(text))
         if not phrases:raise ValueError('Empty narration text')
         if nq.canonical(''.join(phrases))!=nq.canonical(text):raise RuntimeError('Text coverage mismatch; segment not saved')
         audio=[]
         for piece in phrases:
             if not nq.has_speech(piece):continue
-            audio.append(nq.render_checked(piece,render_phrase,backup,attempts=quality_retries,max_gap=silence_limit,passes=passes,word_coverage=mode=='native'))
+            audio.append(nq.render_checked(piece,render_phrase,backup,attempts=quality_retries,max_gap=silence_limit,passes=passes,word_coverage=mode=='native',whole_sentence=True))
         if not audio and not nq.has_speech(text):return np.zeros(2400,dtype=np.float32)
         return nq.checked_speech(nq.join_checked(audio),text,max_gap=silence_limit,strict_edges=True)
     return synth
@@ -392,7 +391,7 @@ def run(j):
         return
     if kind=='synth':
         import numpy as np
-        from audiobook import atomic_output, sections, wav_frames
+        from audiobook import atomic_output, sections, sentence_sections, wav_frames
         synth=make_synth(j,j.get('threads',2))
         limit,attempts=nq.quality_options(j)
         for item in j['jobs']:
@@ -401,7 +400,7 @@ def run(j):
                 texts=(text for _, text in sections(item['source'], 'utf-8-sig'))
             else:
                 texts=(item['text'],)
-            pieces=(piece for text in texts for piece in chunks(text,int(j['chunk'])))
+            pieces=(piece for _,piece in sentence_sections(item['source'],'utf-8-sig')) if 'source' in item else (piece for text in texts for piece in chunks(text,int(j['chunk'])))
             expected=0
             with atomic_output(out) as tmp:
                 with wave.open(str(tmp),'wb') as w:

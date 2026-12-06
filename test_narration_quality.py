@@ -50,6 +50,31 @@ class QualityTests(unittest.TestCase):
             self.assertTrue(all(q.has_speech(piece) for piece in parts))
             self.assertTrue(all(len(piece.split())<=4 for piece in parts if len(text.split())>=2))
 
+    def test_whole_sentences_and_punctuation(self):
+        text='Dr. Smith paid 3.50 dollars. "Wait!" she cried. '+('A long clause, with no stop; '*15)+'ends here. 次の文。続き。'
+        pieces=list(q.split_sentences(text))
+        self.assertEqual(pieces[:2],['Dr. Smith paid 3.50 dollars.','"Wait!" she cried.'])
+        self.assertGreater(len(pieces[2]),250)
+        self.assertEqual(pieces[3:],['次の文。','続き。'])
+        self.assertEqual(q.canonical(''.join(pieces)),q.canonical(text))
+
+    def test_whole_sentence_never_uses_fragment_as_output(self):
+        from unittest.mock import patch
+        text='Mary had never really wanted to read books.'
+        calls=[]
+        def engine(piece):
+            calls.append(piece)
+            if piece==text:return syllables((160,540))
+            return syllables()
+        with patch.object(q,'compare_takes',side_effect=lambda a,b,**kw:(len(a)==len(b),0.,'test mismatch')):
+            with self.assertRaisesRegex(q.SpeechQualityError,'retry entire sentence'):
+                q.render_checked(text,engine,passes=2,attempts=2,word_coverage=True,whole_sentence=True)
+        self.assertEqual(calls.count(text),4)
+
+    def test_long_sentence_comparison(self):
+        x=np.tile(syllables(),10)
+        self.assertTrue(q.compare_takes(x,x.copy())[0])
+
     def test_alternate_split_detects_shared_omission(self):
         text='A complete phrase contains enough distinct words.'
         whole=syllables((160,540))

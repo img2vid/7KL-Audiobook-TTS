@@ -51,6 +51,8 @@ class Window(QMainWindow, Studio):
         self.button(r,'Browse…',browse);f.addRow(label,w);return e
     def combo(self,f,label,items,default=None,editable=False):
         e=QComboBox();e.addItems(items);e.setEditable(editable)
+        e.view().setMouseTracking(True)
+        e.view().setStyleSheet('QAbstractItemView {background:white;color:#17304b;selection-background-color:#0078d4;selection-color:white;} QAbstractItemView::item:hover:enabled, QAbstractItemView::item:selected:enabled {background:#0078d4;color:white;} QAbstractItemView::item:disabled {color:#9099a6;}')
         if default:e.setCurrentText(default)
         if editable:e.setInsertPolicy(QComboBox.NoInsert);e.completer().setFilterMode(Qt.MatchContains);e.completer().setCaseSensitivity(Qt.CaseInsensitive)
         f.addRow(label,e);return e
@@ -103,12 +105,14 @@ class Window(QMainWindow, Studio):
         tip=QLabel('Natural softens harshness and evens volume; Warm adds body; Clear preserves crisp consonants; Expressive adds modest intonation in selected non-tonal languages. Original bypasses processing. Applies to eSpeak and optional backup only.');tip.setWordWrap(True);f.addRow(tip)
         s['speaker']=self.num(f,'Piper speaker number',0,0,1000)
         s['duration']=self.num(f,'Duration scale (higher = slower)',1.,.5,2.,.1)
-        s['chunk']=self.num(f,'Max characters per segment',150,50,250,25)
-        s['gap']=self.num(f,'Gap between chunks (s)',.15,0.,3.,.05)
+        s['chunk']=self.num(f,'Legacy segment length (unused in sentence mode)',150,50,250,25)
+        s['chunk'].setEnabled(False)
+        s['chunk'].setToolTip('New books are segmented by whole sentences, regardless of character count.')
+        s['gap']=self.num(f,'Gap between sentences (s)',.15,0.,3.,.05)
         s['silence_limit']=self.num(f,'Unexpected silence limit (seconds)',1.,.6,2.,.1)
         s['quality_retries']=self.num(f,'Automatic retries per phrase',5,1,20)
         s['verification_passes']=self.num(f,'Independent speech takes per phrase',2,2,4)
-        s['verification_passes'].setToolTip('Native Piper checks independently rendered short word groups even at 2 takes. 3 or 4 adds stricter duplicate matching. Extra CPU time; only accepted audio is saved.')
+        s['verification_passes'].setToolTip('Native Piper uses short word groups only for verification. Finished audio always uses whole-sentence takes. Extra CPU time; only accepted audio is saved.')
         note=QLabel('Always-on duplicate comparison aligns speech patterns and rejects suspicious disagreements, silence, or buzzing. Older unverified segments are regenerated on Resume. Only one accepted take is saved. Intentional pauses remain.');note.setWordWrap(True);f.addRow(note)
         s['espeak_backup']=self.check(f,'Use matching eSpeak if Piper cannot render a phrase',False)
         if not self.espeak_codes:
