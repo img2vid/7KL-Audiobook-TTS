@@ -26,6 +26,30 @@ class QualityTests(unittest.TestCase):
         takes=iter([missing,good,good2])
         picked=q.consensus('A longer sentence contains several distinct sounds.',lambda _:next(takes),2,1.)
         self.assertGreater(len(picked),len(missing))
+    def test_default_native_coverage_detects_identical_missing_words(self):
+        text='Mary had never really wanted to read books.'
+        parts=q.coverage_pieces(text)
+        self.assertEqual(parts,['Mary had never really','wanted to read books.'])
+        self.assertEqual(q.canonical(''.join(parts)),q.canonical(text))
+        missing=syllables((160,540))
+        calls=[]
+        def engine(piece):
+            calls.append(piece)
+            if piece==text:return missing.copy()
+            if piece==parts[0]:return syllables((160,540,1550))
+            if piece==parts[1]:return syllables((360,2200,750))
+            self.fail('Unexpected input: '+piece)
+        fixed=q.render_checked(text,engine,passes=2,word_coverage=True)
+        self.assertGreater(len(fixed),len(missing)*2)
+        self.assertEqual(calls,[text]*2+[parts[0]]*2+[parts[1]]*2)
+
+    def test_word_groups_preserve_original_text(self):
+        for text in (MOBY,'Mary had books.','বাংলা ভাষায় লেখা একটি সুন্দর গল্প।','one — two ! three','日本語の文章。','! hello world'):
+            parts=q.coverage_pieces(text)
+            self.assertEqual(q.canonical(''.join(parts)),q.canonical(text))
+            self.assertTrue(all(q.has_speech(piece) for piece in parts))
+            self.assertTrue(all(len(piece.split())<=4 for piece in parts if len(text.split())>=2))
+
     def test_alternate_split_detects_shared_omission(self):
         text='A complete phrase contains enough distinct words.'
         whole=syllables((160,540))

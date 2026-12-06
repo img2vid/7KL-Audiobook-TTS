@@ -248,11 +248,32 @@ def make_synth(cfg,threads=None):
             print('eSpeak backup enhancement:',ee.options(cfg),flush=True)
             backup=lambda text:espeak_audio(nq.spoken_text(text),dict(cfg,lang=direct))
         else:print('No matching eSpeak backup for this target language.',flush=True)
+    if mode=='native':print('Native Piper: independent short word-group coverage verification enabled',flush=True)
     def render_phrase(piece):
         if mode=='native':
             # Piper's default converter silently skips unknown phonemes. Validate them first.
-            sentences=voice.phonemize(nq.spoken_text(piece))
-            if not sentences:raise nq.SpeechQualityError('Phonemizer returned no sentences')
+            # Match the working Openmukti native Piper path: pass the text to
+            # Piper's own WAV synthesis rather than manually assembling IDs.
+            native_text=nq.spoken_text(piece)
+            sentences=voice.phonemize(native_text)
+            if not sentences or not any(nq.has_speech(''.join(phones)) for phones in sentences):
+                raise nq.SpeechQualityError('Phonemizer returned no spoken sentences')
+            # Retain the existing explicit phoneme bridge for unusual voice
+            # inventories; never silently discard an unsupported base sound.
+            unknown=[c for phones in sentences for c in phones if c not in config.phoneme_id_map and not c.isspace()]
+            if not unknown:
+                import io
+                buffer=io.BytesIO()
+                with wave.open(buffer,'wb') as output:
+                    voice.synthesize_wav(native_text,output,syn_config=syn)
+                buffer.seek(0)
+                with wave.open(buffer,'rb') as output:
+                    if output.getnchannels()!=1 or output.getsampwidth()!=2:
+                        raise nq.SpeechQualityError('Unexpected native Piper WAV format')
+                    rate=output.getframerate()
+                    samples=np.frombuffer(output.readframes(output.getnframes()),dtype='<i2').astype(np.float32)/32768
+                nq.artifact_check(samples,rate)
+                return nq.checked_speech(safe_audio(samples,rate),piece,max_gap=silence_limit,strict_edges=True)
         elif phonemizer:
             sentences=phonemizer.phonemize(code,nq.spoken_text(piece))
         elif g2p:
@@ -293,7 +314,7 @@ def make_synth(cfg,threads=None):
         audio=[]
         for piece in phrases:
             if not nq.has_speech(piece):continue
-            audio.append(nq.render_checked(piece,render_phrase,backup,attempts=quality_retries,max_gap=silence_limit,passes=passes))
+            audio.append(nq.render_checked(piece,render_phrase,backup,attempts=quality_retries,max_gap=silence_limit,passes=passes,word_coverage=mode=='native'))
         if not audio and not nq.has_speech(text):return np.zeros(2400,dtype=np.float32)
         return nq.checked_speech(nq.join_checked(audio),text,max_gap=silence_limit,strict_edges=True)
     return synth

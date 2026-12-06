@@ -81,7 +81,7 @@ def sound_stats(samples,rate=24000):
 
 DEFAULT_GAP=1.0
 DEFAULT_RETRIES=5
-QUALITY_REVISION=4
+QUALITY_REVISION=5
 
 def verification_passes(cfg):
     return max(2,min(4,int(cfg.get('verification_passes',2))))
@@ -295,7 +295,46 @@ def verify_alternate_split(text,whole,render,max_gap):
     print('Alternate segmentation disagrees; keeping complete verified smaller phrases:',detail,flush=True)
     return split
 
-def render_checked(text,render,fallback=None,depth=0,*,attempts=DEFAULT_RETRIES,max_gap=DEFAULT_GAP,passes=1):
+def coverage_pieces(text,max_words=4):
+    """Short independent word groups; never split a whitespace-delimited word.
+    Keep punctuation, Unicode marks and original word order.
+    """
+    words=list(re.finditer(r'\S+',text))
+    if len(words)<2:return [text]
+    # Balance the groups so the last group is not an isolated word unless
+    # the source itself is very short.
+    groups=max(2,math.ceil(len(words)/max_words))
+    cuts=[words[(i*len(words))//groups].start() for i in range(1,groups)]
+    bounds=[0,*cuts,len(text)]
+    pieces=[text[a:b].strip() for a,b in zip(bounds,bounds[1:])]
+    # Never pass punctuation-only pieces to the speech consensus.
+    merged=[];pending=''
+    for piece in pieces:
+        if not has_speech(piece):
+            if merged:merged[-1]+=' '+piece
+            else:pending+=' '+piece
+        else:
+            merged.append((pending+' '+piece).strip());pending=''
+    if not merged:return [text]
+    if canonical(''.join(merged))!=canonical(text):
+        raise SpeechQualityError('Independent word-group split lost text')
+    return merged
+
+def verify_word_coverage(text,whole,render,max_gap,attempts):
+    """Use different, short input contexts to catch shared omissions.
+    This is acoustic evidence, not a transcript or a claim of exact recognition.
+    """
+    pieces=coverage_pieces(text)
+    if len(pieces)<2:return whole
+    reference=join_checked([consensus(piece,render,2,max_gap,extra=min(2,attempts-1)) for piece in pieces])
+    reference=checked_speech(reference,text,max_gap=max_gap,strict_edges=True)
+    artifact_check(reference)
+    same,score,detail=compare_takes(whole,reference,strict=True)
+    if same:return whole
+    print('Independent word-group reference disagrees; retaining the verified complete group sequence:',detail,flush=True)
+    return reference
+
+def render_checked(text,render,fallback=None,depth=0,*,attempts=DEFAULT_RETRIES,max_gap=DEFAULT_GAP,passes=1,word_coverage=False):
     """Retry the same phrase, then split at word boundaries; validate every result.
     Bounded retries prevent an endless loop on an unsupported language or broken voice.
     """
@@ -304,6 +343,7 @@ def render_checked(text,render,fallback=None,depth=0,*,attempts=DEFAULT_RETRIES,
     def verified(engine):
         if passes>=2:
             chosen=consensus(text,engine,passes,max_gap,extra=min(2,attempts-1))
+            if word_coverage:return verify_word_coverage(text,chosen,engine,max_gap,attempts)
             if passes>=3 and depth==0:return verify_alternate_split(text,chosen,engine,max_gap)
             return chosen
         return checked_speech(engine(text),text,max_gap=max_gap,strict_edges=True)
@@ -322,7 +362,7 @@ def render_checked(text,render,fallback=None,depth=0,*,attempts=DEFAULT_RETRIES,
     if pieces:
         if canonical(''.join(pieces))!=canonical(text):raise SpeechQualityError('Retry split lost text')
         try:
-            result=join_checked([render_checked(piece,render,fallback,depth+1,attempts=attempts,max_gap=max_gap,passes=passes) for piece in pieces])
+            result=join_checked([render_checked(piece,render,fallback,depth+1,attempts=attempts,max_gap=max_gap,passes=passes,word_coverage=word_coverage) for piece in pieces])
             return checked_speech(result,text,max_gap=max_gap,strict_edges=True)
         except SpeechQualityError as exc:
             last=exc

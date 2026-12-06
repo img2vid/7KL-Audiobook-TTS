@@ -87,7 +87,9 @@ With 3 or 4 takes, stricter alignment is used and longer phrases also receive a 
 
 Only one accepted waveform is written. Quality verification records bind each saved WAV's hash to its exact script and quality settings. On Resume, old unverified or changed segments are regenerated; previously verified segments are reused. Back up older projects before the first resume, because the old narration is replaced as it is checked. Changing the verification settings can invalidate earlier records. This will be slower than single-pass generation, especially on older CPUs, but uses only CPU memory for a few short takes at a time.
 
-**Limit:** Agreement between acoustic takes is not speech recognition, and two takes can repeat the same missing word or incorrect pronunciation. Deterministic eSpeak takes may be identical. A stubborn passage remains pending after bounded retries rather than looping forever.
+**Native Piper word-coverage verification:** Even at the default two takes, native Piper also renders balanced groups of at most four whitespace-delimited words independently, verifies each group twice and compares their complete sequence to the whole phrase. If the two contexts disagree, the verified group sequence is retained instead of the suspect whole phrase. Native rendering uses Piper's ordinary text-to-WAV API where the voice inventory supports the text. Previously saved segments are reverified on Resume because the verification revision changed. This adds CPU time and may change phrasing.
+
+**Limit:** Agreement between acoustic takes is not speech recognition. Even different input contexts can repeat a missing word or incorrect pronunciation, especially for scripts without whitespace word boundaries. Deterministic eSpeak takes may be identical. A stubborn passage remains pending after bounded retries rather than looping forever.
 
 ## More natural eSpeak narration (4.3.1)
 
