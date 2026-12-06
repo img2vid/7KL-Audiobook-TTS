@@ -1,5 +1,15 @@
 name: Windows local-installer validation
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '*.py'
+      - '*.iss'
+      - 'build.ps1'
+      - 'BUILD_INSTALLER.cmd'
+      - 'requirements-cpu.txt'
+      - 'packaging/**'
+      - '.github/workflows/windows-build.yml'
 permissions:
   contents: read
 jobs:
@@ -15,6 +25,23 @@ jobs:
       - name: Build CPU installer (validation only)
         shell: powershell
         run: ./build.ps1 -Compute CPU
+      - name: Install in a fresh directory and render with the installed runtime
+        shell: powershell
+        env:
+          QT_QPA_PLATFORM: offscreen
+          PYTHONUTF8: '1'
+        run: |
+          $target = Join-Path $env:RUNNER_TEMP '7KL installed test'
+          $env:TOUCAN_DATA = Join-Path $env:RUNNER_TEMP '7KL test projects'
+          $setup = (Resolve-Path 'dist/7KL-Audiobook-TTS-Piper-Setup.exe').Path
+          $install = Start-Process -FilePath $setup -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$target`"") -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "Installer failed with exit code $($install.ExitCode)" }
+          Set-Location -LiteralPath $target
+          $python = Join-Path $target 'runtime/python.exe'
+          & $python -c "from worker import DEFAULT_VOICE,voice_path; assert voice_path(DEFAULT_VOICE).is_file()"
+          if ($LASTEXITCODE -ne 0) { throw 'Installed starter voice is unavailable' }
+          & $python -m unittest test_desktop test_worker.Tests.test_piper_real_if_bundled test_worker.Tests.test_espeak_real
+          if ($LASTEXITCODE -ne 0) { throw 'Installed GUI or speech engine failed' }
       - name: Upload build log only, not third-party binaries
         if: always()
         uses: actions/upload-artifact@v4

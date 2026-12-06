@@ -1,5 +1,12 @@
 # 3.0.0 — 7KL Audiobook TTS
 
+## Unreleased
+
+- Keep original books and earlier exports safe when a transcript or audit fails. Project backups include committed SQLite edits, including edits in the write-ahead log.
+- Preserve numeric subtitle dialogue, FB2 verse and UTF-16 EPUB chapters. Large text batches read one source at a time and avoid duplicate output names.
+- Support Piper-only desktop startup, eSpeak installations with older pitch controls, regional eSpeak voices and Unicode Piper voice IDs. Interrupted voice installations resume from complete staged files.
+- Show paused audiobook jobs accurately, test a new voice before replacing a project's narration, and keep finished parts in the playlist. Audit and repair use the project's silence limit and verification records.
+
 ## 4.3.1
 - CPU-only eSpeak humanization profiles, native prosody, adaptive de-essing, warmth, dynamic leveling and peak protection.
 - Adjustable strength and original eSpeak/optional Klatt variants; applies to fallback and direct narration.

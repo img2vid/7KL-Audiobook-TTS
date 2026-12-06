@@ -2,14 +2,17 @@
 """CPU-only Piper/eSpeak audiobook worker. No PyTorch or GPU runtime."""
 import os, sys, json, re, shutil, subprocess, tempfile, wave, contextlib, traceback, urllib.request
 from pathlib import Path
+from functools import lru_cache
+from urllib.parse import quote
 import wide_languages as wide
 import narration_quality as nq
 import espeak_enhance as ee
 ROOT=Path(__file__).resolve().parent
 DATA=Path(os.environ.get('TOUCAN_DATA',str(Path.home()/'ToucanDesktopData'))).resolve()
 DEFAULT_VOICE='en_US-ljspeech-medium'
-VOICE_RE=re.compile(r'^[a-z]{2,3}_[A-Z]{2}-[A-Za-z0-9_]+-(?:x_low|low|medium|high)$')
+VOICE_RE=re.compile(r'^[a-z]{2,3}_[A-Z]{2}-\w+-(?:x_low|low|medium|high)$')
 REPO='https://huggingface.co/rhasspy/piper-voices/resolve/'
+BOOK_PAUSED = 3
 # Old project language code mappings, used only during explicit migration.
 ISO={'eng':'en','ben':'bn','hin':'hi','tam':'ta','tel':'te','mal':'ml','kan':'kn','mar':'mr','guj':'gu','pan':'pa','urd':'ur','spa':'es','fra':'fr','deu':'de','ita':'it','por':'pt','rus':'ru','jpn':'ja','kor':'ko','zho':'cmn','cmn':'cmn','ara':'ar','nld':'nl','pol':'pl','ukr':'uk','vie':'vi','tha':'th'}
 def chunks(text,size):
@@ -38,8 +41,26 @@ def espeak_codes():
         fields=line.split()
         if len(fields)>=4 and fields[0].isdigit():result.setdefault(fields[1],fields[3].replace('_',' '))
     return result
-def languages():
-    return sorted([f'{v} ({k})' for k,v in espeak_codes().items()],key=str.casefold)
+def optional_espeak_codes():
+    try:
+        return espeak_codes()
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        return {}
+
+def languages(codes=None):
+    if codes is None:
+        codes = optional_espeak_codes()
+    return sorted((f'{v} ({k})' for k,v in codes.items()), key=str.casefold)
+
+@lru_cache(maxsize=4)
+def espeak_supports_pitch_range(exe):
+    try:
+        help_text=subprocess.run([exe,'--help'],env=espeak_env(exe),stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT,timeout=10,check=True,
+                                 creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0)).stdout
+    except (OSError,subprocess.SubprocessError):
+        return False
+    return bool(re.search(rb'^\s*-P\s',help_text,re.MULTILINE))
 def safe_audio(samples,rate):
     import numpy as np
     a=np.asarray(samples,dtype=np.float32).reshape(-1)
@@ -56,8 +77,31 @@ def voice_path(name):
     if not VOICE_RE.fullmatch(name):raise ValueError('Invalid Piper voice ID; use language-region name and quality from the voice catalog')
     for folder in (ROOT/'voices',DATA/'voices'):
         path=folder/(name+'.onnx')
+        if (folder/('.'+name+'.installing')).is_dir():
+            with voice_install_lock(path):
+                pass  # Finishes publishing a download interrupted between file replacements.
         if path.is_file() and path.with_suffix('.onnx.json').is_file():return path
     raise FileNotFoundError('Piper voice not installed: '+name+'. Open Models & tools to download it.')
+
+VOICE_FILES=('.MODEL_CARD','.onnx.json','.onnx')
+
+def finish_voice_install(path):
+    """Roll a fully downloaded bundle forward, including after worker termination."""
+    journal=path.parent/('.'+path.stem+'.installing')
+    if journal.is_dir():
+        for suffix in VOICE_FILES:
+            pending=journal/(path.stem+suffix)
+            if pending.exists():
+                pending.replace(path.parent/pending.name)
+        journal.rmdir()
+
+@contextlib.contextmanager
+def voice_install_lock(path):
+    from audiobook import project_lock
+    with project_lock(path.parent,filename='.'+path.stem+'.lock',
+                      busy_message='This voice is being loaded or updated. Retry in a moment.'):
+        finish_voice_install(path)
+        yield
 def get_url(url,path):
     path=Path(path);path.parent.mkdir(parents=True,exist_ok=True)
     tmp=path.with_name(path.name+'.partial')
@@ -70,27 +114,38 @@ def get_url(url,path):
                 if shutil.disk_usage(path.parent).free<128*1024**2:raise OSError('Less than 128 MB free; download paused')
                 dst.write(block);done+=len(block)
                 if done%(8*1024**2)==0:print(f'Downloaded {done/1024**2:.0f} MiB',flush=True)
-            if size and done!=size:raise OSError('Incomplete download')
+            if not done or (size and done!=size):raise OSError('Incomplete download')
         os.replace(tmp,path)
     finally:tmp.unlink(missing_ok=True)
 def download_voice(name,destination=None,revision='v1.0.0'):
     if not VOICE_RE.fullmatch(name):raise ValueError('Invalid voice ID')
     lang,person,quality=name.split('-')
-    family=lang.split('_')[0];base=REPO+revision+'/'+family+'/'+lang+'/'+person+'/'+quality+'/'
+    family=lang.split('_')[0];base=REPO+quote(revision,safe='')+'/'+family+'/'+lang+'/'+quote(person,safe='')+'/'+quality+'/'
     dest=Path(destination or DATA/'voices');dest.mkdir(parents=True,exist_ok=True)
     # Model card must be retained and displayed; individual voices have different terms.
-    card=dest/(name+'.MODEL_CARD')
-    get_url(base+'MODEL_CARD',card)
-    print(card.read_text(encoding='utf-8',errors='replace'),flush=True)
-    for suffix in ('.onnx.json','.onnx'):
-        get_url(base+name+suffix,dest/(name+suffix))
+    with tempfile.TemporaryDirectory(dir=dest, prefix='.voice-') as staging:
+        stage=Path(staging)/'bundle'
+        stage.mkdir()
+        card=stage/(name+'.MODEL_CARD')
+        get_url(base+'MODEL_CARD',card)
+        print(card.read_text(encoding='utf-8',errors='replace'),flush=True)
+        for suffix in ('.onnx.json','.onnx'):
+            get_url(base+quote(name,safe='')+suffix,stage/(name+suffix))
+        with (stage/(name+'.onnx.json')).open(encoding='utf-8') as f:
+            config=json.load(f)
+        if not config.get('phoneme_id_map') or not config.get('audio',{}).get('sample_rate'):
+            raise ValueError('Downloaded Piper voice configuration is incomplete')
+        path=dest/(name+'.onnx')
+        with voice_install_lock(path):
+            stage.rename(dest/('.'+name+'.installing'))
+            finish_voice_install(path)
     print('Voice ready:',name,flush=True)
 def espeak_audio(text,cfg):
     import numpy as np
     exe=espeak_exe()
     voice=ISO.get(cfg.get('lang','en'),cfg.get('lang','en'))
     speed=int(max(80,min(350,175/max(.5,float(cfg.get('duration',1))))))
-    voice,prosody=ee.prosody(text,voice,cfg,supports_range='espeak-ng' in Path(exe).name.lower())
+    voice,prosody=ee.prosody(text,voice,cfg,supports_range=espeak_supports_pitch_range(exe))
     with tempfile.TemporaryDirectory(prefix='7kl-speech-') as t:
         source=Path(t)/'text.txt';out=Path(t)/'speech.wav'
         source.write_text(text,encoding='utf-8')
@@ -147,17 +202,24 @@ def make_synth(cfg,threads=None):
     import onnxruntime as ort
     import numpy as np
     path=Path(cfg['model']) if cfg.get('model') else voice_path(cfg.get('piper_voice',DEFAULT_VOICE))
-    with path.with_suffix('.onnx.json').open(encoding='utf-8') as stream:raw=json.load(stream)
-    config=PiperConfig.from_dict(raw)
-    mode,code=wide.route(cfg,wide.voice_language(cfg.get('piper_voice',path.stem),raw),espeak_codes() if cfg.get('target') and cfg.get('language_mode')=='hybrid' else {})
-    print('Pronunciation route:',mode,code or cfg.get('target',''),flush=True)
-    opts=ort.SessionOptions();opts.intra_op_num_threads=n;opts.inter_op_num_threads=1
-    opts.execution_mode=ort.ExecutionMode.ORT_SEQUENTIAL
-    opts.enable_cpu_mem_arena=False;opts.enable_mem_pattern=False
-    session=ort.InferenceSession(str(path),sess_options=opts,providers=['CPUExecutionProvider'])
+    # A publisher can replace the model after ONNX has opened it. Its configuration
+    # and weights must come from the same transfer. Bundled read-only voices need no lock.
+    managed=path.parent==DATA/'voices' or (path.parent/('.'+path.stem+'.lock')).exists()
+    with voice_install_lock(path) if managed else contextlib.nullcontext():
+        with path.with_suffix('.onnx.json').open(encoding='utf-8') as stream:raw=json.load(stream)
+        config=PiperConfig.from_dict(raw)
+        mode,code=wide.route(cfg,wide.voice_language(path.stem,raw),optional_espeak_codes() if cfg.get('target') and cfg.get('language_mode')=='hybrid' else {})
+        speaker=int(cfg.get('speaker',0))
+        if not 0 <= speaker < max(1,config.num_speakers):
+            raise ValueError(f'Speaker {speaker} is unavailable for {path.stem} (choose 0–{max(0,config.num_speakers-1)})')
+        print('Pronunciation route:',mode,code or cfg.get('target',''),flush=True)
+        opts=ort.SessionOptions();opts.intra_op_num_threads=n;opts.inter_op_num_threads=1
+        opts.execution_mode=ort.ExecutionMode.ORT_SEQUENTIAL
+        opts.enable_cpu_mem_arena=False;opts.enable_mem_pattern=False
+        session=ort.InferenceSession(str(path),sess_options=opts,providers=['CPUExecutionProvider'])
     voice=PiperVoice(session=session,config=config,use_tashkeel=False)
     print(f'Piper CPU only: {path.name}; {n} thread(s); {config.sample_rate} Hz',flush=True)
-    syn=SynthesisConfig(length_scale=float(cfg.get('duration',1)),speaker_id=int(cfg.get('speaker',0)),volume=.85)
+    syn=SynthesisConfig(length_scale=float(cfg.get('duration',1)),speaker_id=speaker,volume=.85)
     phonemizer=None
     if mode in ('hybrid','hybrid-surrogate'):
         from piper.phonemize_espeak import EspeakPhonemizer
@@ -181,7 +243,7 @@ def make_synth(cfg,threads=None):
     backup=None
     if cfg.get('espeak_backup') and mode=='native':
         target=cfg.get('target') or wide.voice_language(path.stem,raw)
-        direct=wide.native_espeak(target,espeak_codes())
+        direct=wide.native_espeak(target,optional_espeak_codes())
         if direct:
             print('eSpeak backup enhancement:',ee.options(cfg),flush=True)
             backup=lambda text:espeak_audio(nq.spoken_text(text),dict(cfg,lang=direct))
@@ -245,6 +307,13 @@ def run(j):
     if kind.startswith('book_'):
         from audiobook import project_lock,create_project,connect,config_for,render,merge_book
         folder=Path(j['folder']).resolve()
+        if kind=='book_change_voice':
+            import production
+            def preview(cfg, text):
+                synth=make_synth(cfg,n)
+                if text:synth(text)
+            production.change_voice(folder,j['config'],validate=preview)
+            return
         with project_lock(folder):
             if kind=='book_create':create_project(folder,j['source'],j['config'])
             if kind=='book_merge':merge_book(folder);return
@@ -268,7 +337,8 @@ def run(j):
                 cfg['verification_passes']=nq.verification_passes(cfg)
                 c.execute("UPDATE meta SET value=? WHERE key='config'",(json.dumps(cfg,ensure_ascii=False),));c.commit()
             synth=make_synth(cfg,j.get('threads',2))
-            render(folder,lambda t,i:synth(t),int(j.get('session_limit',0)),j.get('pause_file'),min_free=128*1024**2,verify_audio=True,consensus_verified=True)
+            complete=render(folder,lambda t,i:synth(t),int(j.get('session_limit',0)),j.get('pause_file'),min_free=128*1024**2,verify_audio=True,consensus_verified=True)
+            if not complete:return BOOK_PAUSED
         return
     if kind=='extended_model':
         if j.get('offline'):raise ValueError('Disable offline mode to download the extended pronunciation model')
@@ -279,28 +349,43 @@ def run(j):
     if kind=='catalog':
         if j.get('offline'):raise ValueError('Disable offline mode to refresh catalog')
         with urllib.request.urlopen(REPO+'main/voices.json',timeout=60) as stream:catalog=json.load(stream)
-        path=DATA/'piper-voices.json';path.write_text(json.dumps(catalog,indent=2),encoding='utf-8')
+        from audiobook import atomic_output
+        with atomic_output(DATA/'piper-voices.json') as path:
+            path.write_text(json.dumps(catalog,indent=2),encoding='utf-8')
         for name in sorted(catalog):print(name,flush=True)
         return
     if kind=='diagnostics':
         import importlib.metadata as m
-        import onnxruntime as ort
-        print('CPU-only inference; available ONNX providers:',ort.get_available_providers())
-        for name in ('piper-tts','onnxruntime','numpy','PyQt5','pypdf','imageio-ffmpeg'):print(name,m.version(name))
-        print('eSpeak:',espeak_exe());print('Default voice:',voice_path(DEFAULT_VOICE));print('Free disk:',shutil.disk_usage(DATA).free//1024**2,'MiB');print('Language catalog:',len(wide.CATALOG),'entries; extended model ready:',wide.model_ready(DATA))
+        for name in ('piper-tts','onnxruntime','numpy','PyQt5','pypdf','imageio-ffmpeg'):
+            try:print(name,m.version(name))
+            except m.PackageNotFoundError:print(name,'missing')
+        try:
+            import onnxruntime as ort
+            print('CPU-only inference; available ONNX providers:',ort.get_available_providers())
+        except (ImportError,OSError) as exc:print('ONNX Runtime unavailable:',exc)
+        try:print('eSpeak:',espeak_exe())
+        except RuntimeError as exc:print('Optional eSpeak unavailable:',exc)
+        try:print('Default voice:',voice_path(DEFAULT_VOICE))
+        except FileNotFoundError as exc:print(exc)
+        print('Free disk:',shutil.disk_usage(DATA).free//1024**2,'MiB');print('Language catalog:',len(wide.CATALOG),'entries; extended model ready:',wide.model_ready(DATA))
         return
     if kind=='synth':
         import numpy as np
-        from audiobook import wav_frames
+        from audiobook import atomic_output, sections, wav_frames
         synth=make_synth(j,j.get('threads',2))
         limit,attempts=nq.quality_options(j)
         for item in j['jobs']:
-            out=Path(item['output']);out.parent.mkdir(parents=True,exist_ok=True);tmp=out.with_suffix('.partial')
+            out=Path(item['output']);out.parent.mkdir(parents=True,exist_ok=True)
+            if 'source' in item:
+                texts=(text for _, text in sections(item['source'], 'utf-8-sig'))
+            else:
+                texts=(item['text'],)
+            pieces=(piece for text in texts for piece in chunks(text,int(j['chunk'])))
             expected=0
-            try:
+            with atomic_output(out) as tmp:
                 with wave.open(str(tmp),'wb') as w:
                     w.setparams((1,2,24000,0,'NONE','not compressed'))
-                    for i,text in enumerate(chunks(item['text'],int(j['chunk']))):
+                    for i,text in enumerate(pieces):
                         if shutil.disk_usage(out.parent).free<128*1024**2:raise OSError('Low disk space')
                         if i:
                             gap=round(float(j['gap'])*24000);w.writeframes(b'\0\0'*gap);expected+=gap
@@ -317,12 +402,11 @@ def run(j):
                                 print(f'Batch chunk {i+1}: retry {attempt+1}: {exc}',flush=True)
                                 if attempt+1==min(3,attempts):raise
                         w.writeframes(pcm.tobytes());expected+=len(pcm)
-                if not expected or wav_frames(tmp)!=expected:raise OSError('Batch WAV incomplete; output not replaced')
-                os.replace(tmp,out)
-            finally:tmp.unlink(missing_ok=True)
+                if not expected:raise ValueError('No readable text for '+out.name)
+                if wav_frames(tmp)!=expected:raise OSError('Batch WAV incomplete; output not replaced')
             print('Saved:',out,flush=True)
         return
     raise ValueError('Unknown job: '+kind)
 if __name__=='__main__':
-    try:run(json.loads(Path(sys.argv[1]).read_text(encoding='utf-8')))
+    try:sys.exit(run(json.loads(Path(sys.argv[1]).read_text(encoding='utf-8'))))
     except Exception:traceback.print_exc();sys.exit(1)

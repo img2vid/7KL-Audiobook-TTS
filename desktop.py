@@ -1,22 +1,23 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Windows and Linux desktop front end; no model is loaded on the UI thread."""
-import os, sys, re, json, tempfile, shlex, subprocess
+import codecs, os, sys, re, json, tempfile, subprocess
 from pathlib import Path
 from PyQt5.QtCore import QProcess, Qt, QUrl, QProcessEnvironment, QTimer, QSettings
 from PyQt5.QtGui import QDesktopServices, QFont, QTextCursor, QIcon
 from PyQt5.QtWidgets import *
 from studio import Studio
-from worker import languages, DEFAULT_VOICE, voice_path, espeak_codes, available_threads, default_threads, resolve_threads, THREAD_ENV
+from worker import languages, DEFAULT_VOICE, voice_path, optional_espeak_codes, available_threads, default_threads, resolve_threads, THREAD_ENV, BOOK_PAUSED
 import wide_languages as wide
 import espeak_enhance as ee
 ROOT=Path(__file__).resolve().parent; UP=ROOT/'upstream'
 DATA=Path(os.environ.get('TOUCAN_DATA',str(Path.home()/'ToucanDesktopData'))).resolve()
-DATA.mkdir(parents=True,exist_ok=True)
 
 class Window(QMainWindow, Studio):
     def __init__(self):
         super().__init__();self.setWindowTitle('7KL Audiobook TTS');self.resize(1150,850)
-        self.data_dir=DATA;self.tab_ids={};self.langs=languages();self.espeak_codes=espeak_codes();self.process=None;self.jobfile=None;self.last=None;self.batch=[]
+        DATA.mkdir(parents=True,exist_ok=True)
+        self.espeak_codes=optional_espeak_codes()
+        self.data_dir=DATA;self.tab_ids={};self.langs=languages(self.espeak_codes);self.process=None;self.jobfile=None;self.last=None
         main=QWidget();self.setCentralWidget(main);v=QVBoxLayout(main)
         top=QHBoxLayout(); title=QLabel('7KL Audiobook TTS');title.setFont(QFont('Segoe UI',20,QFont.Bold));top.addWidget(title);top.addStretch();top.addWidget(QLabel(f'{len(wide.CATALOG):,} language entries · Piper CPU'))
         v.addLayout(top);bar=QHBoxLayout();bar.addWidget(QLabel('CPU-only · no graphics accelerator'));bar.addWidget(QLabel('CPU threads'));self.threads=QSpinBox();self.thread_settings=QSettings('7KL','Audiobook TTS');self.threads.setRange(1,available_threads());
@@ -27,6 +28,7 @@ class Window(QMainWindow, Studio):
         self.audiobooks();self.build_studio();self.synthesis();self.tools();self.tabs.setCurrentIndex(0);self.navigation.setCurrentRow(0);self.navigation.currentRowChanged.connect(self.tabs.setCurrentIndex);self.tabs.currentChanged.connect(self.navigation.setCurrentRow)
         row=QHBoxLayout();self.status=QLabel('Ready');row.addWidget(self.status,1);self.pause_btn=QPushButton('Pause after segment');self.pause_btn.setEnabled(False);self.pause_btn.clicked.connect(lambda:self.safe(self.pause_book));row.addWidget(self.pause_btn);self.stop=QPushButton('Cancel running job');self.stop.setEnabled(False);self.stop.clicked.connect(self.cancel);row.addWidget(self.stop);self.button(row,'Play last WAV',self.play);self.button(row,'Stop playback',self.stop_play);self.button(row,'Open last output',self.open_last);self.button(row,'Save log',self.save_log);v.addLayout(row)
         self.log=QPlainTextEdit();self.log.setReadOnly(True);self.log.setMaximumBlockCount(15000);self.log.setFont(QFont('Consolas',10));v.addWidget(self.log,1)
+        if self.library_error:self.log.appendPlainText(self.library_error)
     def tab(self,name):
         scroll=QScrollArea();scroll.setWidgetResizable(True);w=QWidget();scroll.setWidget(w);f=QFormLayout(w);f.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow);self.tab_ids[name]=self.tabs.addTab(scroll,name);self.navigation.addItem(name);return f
     def button(self,layout,text,cb):
@@ -53,7 +55,9 @@ class Window(QMainWindow, Studio):
         if editable:e.setInsertPolicy(QComboBox.NoInsert);e.completer().setFilterMode(Qt.MatchContains);e.completer().setCaseSensitivity(Qt.CaseInsensitive)
         f.addRow(label,e);return e
     def lang(self,f,label):
-        e=self.combo(f,label,self.langs,editable=True);e.setCurrentIndex(next((i for i,s in enumerate(self.langs) if s.endswith('(en)')),0));return e
+        code=wide.native_espeak('eng',self.espeak_codes)
+        default=next((s for s in self.langs if s.endswith(f'({code})')),None)
+        return self.combo(f,label,self.langs,default,editable=True)
     def num(self,f,label,default,lo,hi,step=1):
         e=QSpinBox() if isinstance(default,int) else QDoubleSpinBox();e.setRange(lo,hi);e.setSingleStep(step)
         if isinstance(e,QDoubleSpinBox):e.setDecimals(6 if step<0.001 else 2)
@@ -68,7 +72,7 @@ class Window(QMainWindow, Studio):
                 val=w.currentText()
                 if k in ('lang','target'):
                     m=re.search(r'\(([^()]+)\)$',val);val=m[1] if m else val.strip().lower()
-                    if k=='lang' and val not in self.espeak_codes:raise ValueError('Select an available eSpeak voice code: '+val)
+                    if k=='lang' and self.espeak_codes and val not in self.espeak_codes:raise ValueError('Select an available eSpeak voice code: '+val)
                     if k=='target' and val not in wide.CATALOG:raise ValueError('Select a catalog language: '+val)
             elif isinstance(w,QLineEdit):val=w.text().strip()
             elif isinstance(w,QPlainTextEdit):val=w.toPlainText()
@@ -107,6 +111,11 @@ class Window(QMainWindow, Studio):
         s['verification_passes'].setToolTip('2 = duplicate verification; 3 or 4 = stricter matching plus an independently split reference. Extra CPU time; only accepted audio is saved.')
         note=QLabel('Always-on duplicate comparison aligns speech patterns and rejects suspicious disagreements, silence, or buzzing. Older unverified segments are regenerated on Resume. Only one accepted take is saved. Intentional pauses remain.');note.setWordWrap(True);f.addRow(note)
         s['espeak_backup']=self.check(f,'Use matching eSpeak if Piper cannot render a phrase',False)
+        if not self.espeak_codes:
+            s['engine'].model().item(1).setEnabled(False)
+            for key in ('lang','espeak_style','espeak_strength','espeak_variant','espeak_backup'):
+                s[key].setEnabled(False)
+            f.addRow(QLabel('Install eSpeak NG and restart to enable the eSpeak engine and backup voice.'))
         self.out=self.line(f,'Output WAV',str(DATA/'speech.wav'),mode='save')
         self.button(f,'Refresh local Piper voices',self.refresh_voices)
         self.button(f,'Generate speech',self.synth);self.button(f,'Play last WAV',self.play)
@@ -149,7 +158,7 @@ class Window(QMainWindow, Studio):
         b=self.values(self.book);source=Path(b['source']).expanduser().resolve();folder=self.book_folder()
         if not source.is_file():raise ValueError('Choose a readable book file')
         if (folder/'book.sqlite3').exists():raise ValueError('Project exists; click Resume instead.')
-        cfg=self.synth_params();cfg.pop('text',None)
+        cfg=self.synth_params(require_voice=not import_only);cfg.pop('text',None)
         if cfg['model']:cfg['model']=str(Path(cfg['model']).expanduser().resolve())
         cfg.update(title=b['title'] or source.stem,author=b['author'],encoding=b['encoding'],format=b['format'],bitrate=b['bitrate'],part_chars=b['part_chars'])
         self.start('book_create',dict(folder=str(folder),source=str(source),config=cfg,session_limit=b['session_limit'],import_only=import_only))
@@ -183,9 +192,9 @@ class Window(QMainWindow, Studio):
     def outwav(self,p):
         if not p:raise ValueError('Select output WAV')
         return str(Path(p).expanduser().resolve().with_suffix('.wav'))
-    def synth_params(self):
+    def synth_params(self,require_voice=True):
         cfg=self.values(self.s)
-        if cfg['engine']=='piper':
+        if cfg['engine']=='piper' and require_voice:
             if cfg['model']:
                 path=Path(cfg['model']).expanduser().resolve()
                 if path.suffix.lower()!='.onnx' or not path.is_file() or not path.with_suffix('.onnx.json').is_file():raise ValueError('Select a Piper .onnx model with its matching .onnx.json file')
@@ -202,10 +211,8 @@ class Window(QMainWindow, Studio):
     def change_book_voice(self):
         self.no_job()
         cfg=self.synth_params();cfg.pop('text',None)
-        if QMessageBox.question(self,'Regenerate audiobook','Replace the narration settings and discard all previously rendered audio? The original text and segment IDs are kept. Back up first if you need the old audio.')!=QMessageBox.Yes:return
-        import production
-        production.change_voice(self.book_folder(),cfg)
-        self.book_status()
+        if QMessageBox.question(self,'Regenerate audiobook','Test the new voice on a project passage, then discard the old audio if the test succeeds? The script is kept.')!=QMessageBox.Yes:return
+        self.book_task('change_voice',config=cfg)
     def synth(self):
         j=self.synth_params();out=self.outwav(self.out.text());j['jobs']=[{'text':j.pop('text'),'output':out}];self.start('synth',j,out)
     def batch_synth(self):
@@ -213,11 +220,15 @@ class Window(QMainWindow, Studio):
         if not files:return
         folder=QFileDialog.getExistingDirectory(self,'Output directory',str(DATA))
         if not folder:return
-        j=self.synth_params();jobs=[];used=set()
-        for n,p in enumerate(files):
-            out=Path(folder)/(Path(p).stem+'.wav');
-            if str(out).casefold() in used:out=out.with_name(out.stem+f'-{n+1}.wav')
-            used.add(str(out).casefold());jobs.append({'text':Path(p).read_text(encoding='utf-8-sig'),'output':str(out)})
+        j=self.synth_params();j.pop('text',None);jobs=[];used=set()
+        for p in files:
+            stem=Path(p).stem
+            out=Path(folder)/(stem+'.wav')
+            suffix=2
+            while out.name.casefold() in used:
+                out=Path(folder)/f'{stem}-{suffix}.wav'
+                suffix+=1
+            used.add(out.name.casefold());jobs.append({'source':p,'output':str(out)})
         j['jobs']=jobs;self.start('synth',j,jobs[-1]['output'])
     def tools(self):
         f=self.tab('Models & tools')
@@ -238,30 +249,36 @@ class Window(QMainWindow, Studio):
         if p:Path(p).write_text(json.dumps({'words':{'hello':'həloʊ'},'rules':{'sh':'ʃ','a':'a','b':'b','e':'e','i':'i','o':'o','u':'u'}},ensure_ascii=False,indent=2),encoding='utf-8')
     def start(self,kind,j,output=None):
         if self.process:raise RuntimeError('A job is already running')
-        j.update(kind=kind,device='cpu',threads=self.threads.value(),offline=self.offline.isChecked());self.pending=output
+        j.update(kind=kind,device='cpu',threads=self.threads.value(),offline=self.offline.isChecked())
         outputs=[Path(x['output']) for x in j.get('jobs',[])] or ([Path(output)] if output else [])
         if any(p.exists() for p in outputs) and QMessageBox.question(self,'Overwrite files','One or more output files already exist. Overwrite?')!=QMessageBox.Yes:return
+        self.pending=output;self.active_folder=j.get('folder')
+        self.log_decoder=codecs.getincrementaldecoder('utf-8')(errors='replace')
         fd,p=tempfile.mkstemp(suffix='.json',prefix='toucan-',dir=DATA);os.close(fd);self.jobfile=Path(p);self.active_kind=kind;self.pause_file=self.jobfile.with_suffix('.pause');j['pause_file']=str(self.pause_file);self.pause_btn.setEnabled(kind in ('book_create','book_resume') and not j.get('import_only'));self.jobfile.write_text(json.dumps(j,ensure_ascii=False),encoding='utf-8')
         self.process=QProcess(self);self.process.setProcessChannelMode(QProcess.MergedChannels);env=QProcessEnvironment.systemEnvironment();env.insert('PYTHONUTF8','1');env.insert('PYTHONUNBUFFERED','1');env.insert('TOUCAN_DATA',str(DATA));
         for key in THREAD_ENV:env.insert(key,str(j['threads']))
         self.process.setProcessEnvironment(env);self.process.readyReadStandardOutput.connect(self.read_log);self.process.finished.connect(self.finished);self.process.errorOccurred.connect(self.process_error)
         exe=Path(sys.executable); console=exe.with_name('python.exe') if exe.name.lower()=='pythonw.exe' else exe
         self.log.appendPlainText('\n=== '+kind+' ===');self.status.setText('Running '+kind);self.stop.setEnabled(True);self.process.start(str(console),['-u',str(ROOT/'worker.py'),str(self.jobfile)])
-    def read_log(self):
+    def read_log(self,final=False):
         if self.process:
-            self.log.moveCursor(QTextCursor.End);self.log.insertPlainText(bytes(self.process.readAllStandardOutput()).decode('utf-8',errors='replace'));self.log.ensureCursorVisible()
+            message=self.log_decoder.decode(bytes(self.process.readAllStandardOutput()),final=final)
+            self.log.moveCursor(QTextCursor.End);self.log.insertPlainText(message);self.log.ensureCursorVisible()
     def finished(self,code,status):
-        self.read_log();self.log.appendPlainText(f'\nProcess exit: {code}');self.status.setText('Completed' if code==0 and status==QProcess.NormalExit else 'Stopped or failed — see log');
-        if code==0 and status==QProcess.NormalExit and self.pending and Path(self.pending).is_file():self.last=self.pending
+        self.read_log(final=True);self.log.appendPlainText(f'\nProcess exit: {code}')
+        success=status==QProcess.NormalExit and code==0
+        paused=status==QProcess.NormalExit and code==BOOK_PAUSED and self.active_kind in ('book_create','book_resume')
+        self.status.setText('Paused — resume the audiobook to continue' if paused else 'Completed' if success else 'Stopped or failed — see log')
+        if success and self.pending and Path(self.pending).is_file():self.last=self.pending
         if self.jobfile:self.jobfile.unlink(missing_ok=True)
         if getattr(self,'pause_file',None):self.pause_file.unlink(missing_ok=True)
         self.pause_btn.setEnabled(False)
         if self.process:self.process.deleteLater()
         self.process=None;self.stop.setEnabled(False);self.book_status()
-        if code==0 and getattr(self,'active_kind','')=='models':self.refresh_voices()
-        if code==0 and getattr(self,'active_kind','') in ('book_create','book_resume'):
-            try:self.library_add()
-            except Exception:pass
+        if success and self.active_kind=='models':self.refresh_voices()
+        if (success or paused) and self.active_kind in ('book_create','book_resume'):
+            try:self.library_add(self.active_folder)
+            except (ValueError,OSError) as exc:self.log.appendPlainText(f'Could not remember project: {exc}')
     def process_error(self,error):
         if error==QProcess.FailedToStart:self.log.appendPlainText(self.process.errorString());self.finished(1,QProcess.CrashExit)
     def pause_book(self):

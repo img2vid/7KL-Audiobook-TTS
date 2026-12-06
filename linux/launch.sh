@@ -25,7 +25,7 @@ trap 'echo "Setup failed. See $log"; if command -v zenity >/dev/null 2>&1; then 
 exec 9>"$base/setup.lock"
 flock 9
 # Use a content-specific application directory; the AppImage mount is read-only.
-revision="$(cd "$source_dir" && { sha256sum ./*.py launch.sh; if [[ -f vendor/manifest.json ]]; then sha256sum vendor/manifest.json; fi; } | sha256sum | cut -c1-16)"
+revision="$(cd "$source_dir" && { sha256sum ./*.py launch.sh requirements-cpu.txt; if [[ -f vendor/manifest.json ]]; then sha256sum vendor/manifest.json; fi; } | sha256sum | cut -c1-16)"
 app="$base/app-$revision"
 mkdir -p "$app"
 cp -f "$source_dir"/*.py "$source_dir/7kl.svg" "$source_dir"/LICENSE "$source_dir"/NOTICE.md "$source_dir"/THIRD_PARTY.md "$source_dir"/UPSTREAM-LICENSE.txt "$source_dir"/README.md "$app/"
@@ -41,7 +41,10 @@ if [[ ! -x "$base/tools/uv" ]]; then
   rm -rf "$t"
 fi
 compute=cpu
-if [[ ! -f "$app/voices/en_US-ljspeech-medium.onnx" ]]; then cp -a "$source_dir/vendor/voices" "$app/"; fi
+if [[ ! -f "$app/.voices-ready" ]]; then
+  cp -a "$source_dir/vendor/voices" "$app/"
+  touch "$app/.voices-ready"
+fi
 venv="$base/venv-$compute-$revision"
 if [[ ! -f "$venv/.ready" ]]; then
   echo "Preparing 7KL $compute Python environment (internet required)."
@@ -53,15 +56,15 @@ if [[ ! -f "$venv/.ready" ]]; then
       mkdir -p "$pyroot"
       tar -xzf "$source_dir/vendor/runtime/python.tar.gz" -C "$pyroot"
     fi
-    uv venv --python "$pyroot/python/bin/python3.10" "$venv"
+    uv venv --allow-existing --python "$pyroot/python/bin/python3.10" "$venv"
   else
     uv python install 3.10 --no-bin
-    uv venv --python 3.10 --managed-python "$venv"
+    uv venv --allow-existing --python 3.10 --managed-python "$venv"
   fi
   uv pip install --python "$venv/bin/python" --no-deps --no-index "$source_dir"/vendor/wheels/*.whl
   uv pip install --python "$venv/bin/python" -r "$source_dir/requirements-cpu.txt" "${wheel_args[@]}"
   uv pip check --python "$venv/bin/python"
-  (cd "$app"; QT_QPA_PLATFORM=offscreen "$venv/bin/python" -c 'from PyQt5.QtWidgets import QApplication;from desktop import Window; a=QApplication([]);w=Window();assert len(w.langs)>10')
+  (cd "$app"; QT_QPA_PLATFORM=offscreen "$venv/bin/python" -c 'from PyQt5.QtWidgets import QApplication;from desktop import Window; a=QApplication([]);w=Window();assert w.s["engine"].currentText()=="piper"')
   (cd "$app"; "$venv/bin/python" -m unittest test_worker.Tests.test_piper_real_if_bundled test_worker.Tests.test_espeak_real)
   touch "$venv/.ready"
 fi

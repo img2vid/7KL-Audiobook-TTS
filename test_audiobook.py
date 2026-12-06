@@ -34,10 +34,37 @@ class BookTests(unittest.TestCase):
         self.init();a.write_segment(a.segment_path(self.folder,1),self.fake('',1))
         seen=[];a.render(self.folder,lambda t,i:(seen.append(i),self.fake(t,i))[1]);self.assertNotIn(1,seen)
         a.segment_path(self.folder,2).unlink();seen=[];a.render(self.folder,lambda t,i:(seen.append(i),self.fake(t,i))[1]);self.assertEqual(seen,[2])
+    def test_pause_on_reused_audio_and_resume(self):
+        self.init()
+        self.assertFalse(a.render(self.folder,self.fake,stop_after=1))
+        pause=self.root/'pause';pause.touch()
+        self.assertFalse(a.render(self.folder,lambda *_:self.fail('paused worker rendered a segment'),pause_file=pause))
+        self.assertEqual(a.status(self.folder)['done'],1)
+        self.assertTrue(a.render(self.folder,self.fake))
     def test_lock(self):
         with a.project_lock(self.folder):
             with self.assertRaises(RuntimeError):
                 with a.project_lock(self.folder):pass
+    def test_open_empty_folder_then_import(self):
+        folder=self.root/'Unicode # বাংলা'
+        folder.mkdir()
+        with self.assertRaises(FileNotFoundError):
+            a.connect(folder)
+        self.assertFalse((folder/'book.sqlite3').exists())
+        a.create_project(folder,self.src,self.cfg)
+        self.assertGreater(a.status(folder)['total'],0)
+
+    def test_subtitle_dialogue_and_metadata(self):
+        vtt=self.root/'book.vtt'
+        vtt.write_text('WEBVTT\nLanguage: en\n\nNOTE editor note\nprivate description\n\n'
+                       'STYLE\n::cue { color: red; }\n\nopening title\n'
+                       '00:01.000 --> 00:02.000 align:start\n1984\n<i>Salt &amp; water</i>\n\n'
+                       'scene two\n00:02.000 --> 00:03.000\n42\n',encoding='utf-8')
+        self.assertEqual(list(a.sections(vtt))[0][1],'1984\nSalt & water\n42')
+        srt=self.root/'book.srt'
+        srt.write_text('1\n00:00:00,000 --> 00:00:01,000\n2026\n\n'
+                       '2\n00:00:01,000 --> 00:00:02,000\n2027\n',encoding='utf-8')
+        self.assertEqual(list(a.sections(srt))[0][1],'2026\n2027')
     def test_mp3_m4b(self):
         self.cfg['format']='mp3';self.init();a.render(self.folder,self.fake);a.merge_book(self.folder)
         self.assertGreater((self.folder/'audio'/'Audiobook.m4b').stat().st_size,0)
@@ -53,8 +80,16 @@ class BookTests(unittest.TestCase):
         with zipfile.ZipFile(p,'w') as z:
             z.writestr('META-INF/container.xml','<container><rootfiles><rootfile full-path="OEBPS/book.opf"/></rootfiles></container>')
             z.writestr('OEBPS/book.opf','<package><manifest><item id="one" href="one.xhtml" media-type="application/xhtml+xml"/><item id="two" href="two.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="two"/><itemref idref="one"/></spine></package>')
-            z.writestr('OEBPS/one.xhtml','<html><head><title>ignore</title></head><body><p>One</p></body></html>');z.writestr('OEBPS/two.xhtml','<p>Two</p>')
+            z.writestr('OEBPS/one.xhtml','<html><head><title>ignore</title></head><body><p>One</p></body></html>');z.writestr('OEBPS/two.xhtml','<p>Two</p>'.encode('utf-16'))
         self.assertEqual([t for _,t in a.sections(p)],['Two','One'])
+    def test_fb2_narrates_poems_in_body_order(self):
+        book=self.root/'poetry.fb2'
+        book.write_text('<FictionBook><description><annotation><p>Catalog blurb</p></annotation></description>'
+                        '<body><section><title><p>A poem</p></title><subtitle>Winter</subtitle>'
+                        '<poem><stanza><v>First <emphasis>line</emphasis></v><v>Second line</v></stanza>'
+                        '<text-author>Poet</text-author></poem><p>End.</p></section></body></FictionBook>',
+                        encoding='utf-8')
+        self.assertEqual(list(a.sections(book))[0][1],'A poem\nWinter\nFirst line\nSecond line\nPoet\nEnd.')
     def test_large_import(self):
         self.src.write_text('Long book paragraph. '*200000,encoding='utf-8');self.cfg.update(chunk=350,part_chars=12000);self.init();self.assertGreater(a.status(self.folder)['total'],10000)
 if __name__=='__main__':unittest.main()

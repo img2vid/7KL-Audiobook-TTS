@@ -45,6 +45,8 @@ def route(cfg,voice_iso,espeak_codes):
     direct=native_espeak(target,espeak_codes)
     if cfg.get('engine')=='espeak':
         if mode not in ('native','hybrid'):raise ValueError('Transphone and custom IPA modes require Piper.')
+        selected=cfg.get('lang')
+        if selected in espeak_codes and same_language(selected,target):return 'native',selected
         if direct:return 'native',direct
         if mode=='hybrid' and cfg.get('lang') in espeak_codes:return 'surrogate',cfg['lang']
         raise ValueError('No native eSpeak voice. Choose Piper experimental mode or explicitly choose a surrogate in hybrid mode.')

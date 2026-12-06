@@ -127,7 +127,10 @@ class QualityTests(unittest.TestCase):
             self.assertFalse(a.export_valid(path,len(signal),lambda:iter([raw])))
             a.write_segment(path,signal)
             self.assertTrue(a.export_valid(path,len(signal),lambda:iter([raw])))
-            planned=np.concatenate([tone(1),np.zeros(4*24000),tone(1)])
+            # Inverted speech has exactly the same energy envelope but different samples.
+            a.write_segment(path,-signal)
+            self.assertFalse(a.export_valid(path,len(signal),lambda:iter([raw])))
+            planned=np.concatenate([tone(1),np.zeros(4*24000,dtype=np.float32),tone(1)])
             a.write_segment(path,planned)
             self.assertTrue(a.export_valid(path,len(planned),lambda:iter([(planned*32767).astype('<i2').tobytes()])))
     def test_repair_and_integrity(self):

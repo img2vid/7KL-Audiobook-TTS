@@ -1,6 +1,7 @@
 param([ValidateSet('CPU')][string]$Compute='CPU', [string]$InstallTo='')
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
+$env:PYTHONUTF8='1'
 [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12
 $Root=$PSScriptRoot
 $Cache=Join-Path $Root '.build-cache'
@@ -14,11 +15,20 @@ function Run([string]$Exe,[string[]]$ArgList) {
     & $Exe @ArgList
     if ($LASTEXITCODE -ne 0) { throw "$Exe failed (exit $LASTEXITCODE)" }
 }
-function Download([string]$Url,[string]$File) {
-    if (!(Test-Path $File)) {
+function Download([string]$Url,[string]$File,[string]$Sha256) {
+    if ((Test-Path -LiteralPath $File) -and (Get-FileHash -LiteralPath $File -Algorithm SHA256).Hash -eq $Sha256) {
+        return
+    }
+    $partial="$File.part"
+    try {
         Write-Host "Downloading $Url"
-        Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile "$File.part"
-        Move-Item -Force "$File.part" $File
+        Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile $partial
+        if ((Get-FileHash -LiteralPath $partial -Algorithm SHA256).Hash -ne $Sha256) {
+            throw "Checksum mismatch for $Url"
+        }
+        Move-Item -LiteralPath $partial -Destination $File -Force
+    } finally {
+        Remove-Item -LiteralPath $partial -Force -ErrorAction SilentlyContinue
     }
 }
 try {
@@ -37,7 +47,10 @@ try {
     # uv provides a relocatable managed CPython with pip-compatible wheel installation.
     $uvdir=Join-Path $Cache 'uv';$uv=Join-Path $uvdir 'uv.exe';$uvzip=Join-Path $Cache 'uv-0.8.22.zip'
     if (!(Test-Path $uvzip) -and (Test-Path (Join-Path $Root 'vendor\runtime\uv-x86_64-pc-windows-msvc.zip'))) { Copy-Item (Join-Path $Root 'vendor\runtime\uv-x86_64-pc-windows-msvc.zip') $uvzip }
-    if (!(Test-Path $uv)) { Download 'https://github.com/astral-sh/uv/releases/download/0.8.22/uv-x86_64-pc-windows-msvc.zip' $uvzip; Expand-Archive -LiteralPath $uvzip -DestinationPath $uvdir -Force }
+    if (!(Test-Path $uv)) {
+        Download 'https://github.com/astral-sh/uv/releases/download/0.8.22/uv-x86_64-pc-windows-msvc.zip' $uvzip '5049375aa2a5162f132b2c1cb992e25d42d47d934cab8c174dbe6f60973dcc12'
+        Expand-Archive -LiteralPath $uvzip -DestinationPath $uvdir -Force
+    }
     if (!(Test-Path $uv)) {$uv=(Get-ChildItem $uvdir -Recurse -Filter uv.exe | Select-Object -First 1).FullName}
     $env:UV_PYTHON_INSTALL_DIR=Join-Path $Cache 'managed-python'
     $env:UV_CACHE_DIR=Join-Path $Cache 'uv-cache'
@@ -73,9 +86,7 @@ try {
     # Official 1.52.0 x64 asset uses a generic filename. SHA256 from Microsoft winget manifest.
     $msi=Join-Path $Cache 'espeak-ng-1.52.0-x64.msi'
     $expected='7F673C709EA5DD579D3B5EBB98688CC575328A6AB7438D2BC405B88CEDAEAFB9'
-    if ((Test-Path $msi) -and (Get-FileHash -Algorithm SHA256 $msi).Hash -ne $expected) {Remove-Item -Force $msi}
-    Download 'https://github.com/espeak-ng/espeak-ng/releases/download/1.52.0/espeak-ng.msi' $msi
-    if ((Get-FileHash -Algorithm SHA256 $msi).Hash -ne $expected) {throw 'eSpeak MSI checksum mismatch; do not install.'}
+    Download 'https://github.com/espeak-ng/espeak-ng/releases/download/1.52.0/espeak-ng.msi' $msi $expected
     $espeak=Join-Path $Stage 'espeak';New-Item -ItemType Directory -Force $espeak|Out-Null
     $p=Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/a',"`"$msi`"",'/qn',"TARGETDIR=`"$espeak`"") -Wait -PassThru
     if ($p.ExitCode -notin @(0,3010)) {throw "eSpeak extraction failed: $($p.ExitCode)"}
@@ -90,7 +101,7 @@ try {
     $env:QT_QPA_PLATFORM='offscreen'
     Push-Location $Stage
     try {
-        Run $py @('-m','unittest','test_worker','test_audiobook','test_production','test_wide_languages','test_narration_quality')
+        Run $py @('-m','unittest','discover')
         Run $py @('-c',"from PyQt5.QtWidgets import QApplication;from desktop import Window;app=QApplication([]);w=Window();assert len(w.langs)>10;import importlib.util;assert importlib.util.find_spec('torch') is None")
     } finally { Pop-Location }
     Remove-Item Env:QT_QPA_PLATFORM -ErrorAction SilentlyContinue
@@ -124,9 +135,10 @@ try {
     # Install Inno Setup locally if missing; compiler creates a single self-extracting EXE.
     $iscc=Join-Path $Cache 'inno\ISCC.exe'
     if (!(Test-Path $iscc)) {
-        $existing=@("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe","$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe") | Where-Object {(Test-Path $_) -and ([version](Get-Item $_).VersionInfo.FileVersion -ge [version]'6.5.2')} | Select-Object -First 1
+        $existing=@("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe","$env:ProgramFiles\Inno Setup 6\ISCC.exe","$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe") | Where-Object {(Test-Path $_) -and ([version](Get-Item $_).VersionInfo.FileVersion -ge [version]'6.5.2')} | Select-Object -First 1
         if ($existing) {$iscc=$existing} else {
-            $innoExe=Join-Path $Cache 'innosetup.exe';Download 'https://jrsoftware.org/download.php/is.exe' $innoExe
+            $innoExe=Join-Path $Cache 'innosetup-6.5.4.exe'
+            Download 'https://github.com/jrsoftware/issrc/releases/download/is-6_5_4/innosetup-6.5.4.exe' $innoExe 'fa73bf47a4da250d185d07561c2bfda387e5e20db77e4570004cf6a133cc10b1'
             $innoDir=Join-Path $Cache 'inno';$p=Start-Process -FilePath $innoExe -ArgumentList @('/CURRENTUSER','/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/DIR=`"$innoDir`"") -Wait -PassThru
             if ($p.ExitCode -ne 0 -or !(Test-Path $iscc)) {throw 'Inno Setup installation failed'}
         }

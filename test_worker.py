@@ -6,6 +6,67 @@ import numpy as np
 from worker import chunks,safe_audio,espeak_audio,make_synth,voice_path,DEFAULT_VOICE,available_threads,default_threads,resolve_threads,configure_threads,THREAD_ENV
 import audiobook as a,production as p
 class Tests(unittest.TestCase):
+    def test_unicode_voice_download_and_interrupted_refresh(self):
+        import json,worker
+        name='pt_PT-tugão-medium'
+        config=json.dumps({'audio':{'sample_rate':22050},'phoneme_id_map':{'a':[1]}})
+        with tempfile.TemporaryDirectory() as t:
+            root=Path(t);dest=root/'voices';requested=[]
+            def download(url,path):
+                requested.append(url)
+                path.write_text(config if path.suffix=='.json' else 'first download',encoding='utf-8')
+            with patch.object(worker,'get_url',side_effect=download),patch.object(worker,'DATA',root):
+                worker.download_voice(name,dest)
+                self.assertEqual(worker.voice_path(name),dest/(name+'.onnx'))
+            self.assertTrue(all('tug%C3%A3o' in url for url in requested))
+            def interrupted(url,path):
+                if path.suffix=='.onnx':raise OSError('connection interrupted')
+                path.write_text('replacement',encoding='utf-8')
+            with patch.object(worker,'get_url',side_effect=interrupted),self.assertRaises(OSError):
+                worker.download_voice(name,dest)
+            self.assertEqual((dest/(name+'.onnx.json')).read_text(encoding='utf-8'),config)
+            self.assertEqual((dest/(name+'.MODEL_CARD')).read_text(encoding='utf-8'),'first download')
+            # Simulate stopping after the config was published but before the final model rename.
+            journal=dest/('.'+name+'.installing')
+            journal.mkdir()
+            (journal/(name+'.onnx')).write_bytes(b'complete replacement')
+            with patch.object(worker,'DATA',root):
+                self.assertEqual(worker.voice_path(name).read_bytes(),b'complete replacement')
+            self.assertFalse(journal.exists())
+
+    def test_espeak_capabilities_and_selected_dialect(self):
+        import subprocess,worker
+        from wide_languages import route
+        codes={'en-gb':'British English','en-us':'American English'}
+        cfg={'engine':'espeak','language_mode':'native','target':'eng','lang':'en-us'}
+        self.assertEqual(route(cfg,'',codes),('native','en-us'))
+        with patch.object(worker,'espeak_codes',side_effect=OSError):
+            self.assertEqual(worker.languages(),[])
+        for binary,help_text,expected in [('old-espeak-ng',b'-p <integer>\n',False),
+                                          ('new-espeak-ng',b'-P <integer>\n',True)]:
+            result=subprocess.CompletedProcess([],0,stdout=help_text)
+            with patch.object(worker.subprocess,'run',return_value=result) as call:
+                self.assertEqual(worker.espeak_supports_pitch_range(binary),expected)
+                self.assertEqual(worker.espeak_supports_pitch_range(binary),expected)
+                call.assert_called_once()
+        worker.espeak_supports_pitch_range.cache_clear()
+
+    def test_batch_from_file_and_failed_overwrite(self):
+        import worker
+        from test_narration_quality import tone
+        with tempfile.TemporaryDirectory() as t,patch.object(worker,'DATA',Path(t)):
+            src=Path(t)/'book.txt';out=Path(t)/'book.wav'
+            src.write_text('One sentence. Another sentence.',encoding='utf-8-sig')
+            job=dict(kind='synth',jobs=[dict(source=str(src),output=str(out))],chunk=18,gap=.1,threads=1)
+            with patch.object(worker,'make_synth',return_value=lambda text:tone()):
+                worker.run(job)
+            self.assertGreater(a.wav_frames(out),0)
+            original=out.read_bytes()
+            src.write_text('  ',encoding='utf-8')
+            with patch.object(worker,'make_synth'),self.assertRaisesRegex(ValueError,'No readable text'):
+                worker.run(job)
+            self.assertEqual(out.read_bytes(),original)
+            self.assertEqual(sorted(x.name for x in Path(t).iterdir()),['book.txt','book.wav'])
     def test_espeak_enhancement(self):
         import espeak_enhance as ee
         from narration_quality import sound_stats

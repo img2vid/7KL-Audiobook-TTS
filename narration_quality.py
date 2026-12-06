@@ -3,6 +3,7 @@
 Quality heuristics catch silence/truncation, not linguistic correctness.
 """
 import re, unicodedata, math
+from bisect import bisect_right
 
 class SpeechQualityError(ValueError):
     pass
@@ -28,25 +29,27 @@ def split_preserving(text,limit,clauses=False):
         ends={m.end() for m in re.finditer(pattern,text)}
         ends.update(m.end() for m in re.finditer(r'[—–]+',text))
     else:ends={m.end() for m in re.finditer(r'[.!?。！？।؟…]["”’»)]*(?=\s|$)',text)}
-    words={m.start() for m in re.finditer(r'\s+',text)}
+    ends=sorted(ends)
+    words=[m.start() for m in re.finditer(r'\s+',text)]
     start=0
     while start<len(text):
         maximum=min(start+limit,len(text))
-        phrase=[i for i in ends if start<i<=maximum]
-        if clauses and phrase:
+        first=bisect_right(ends,start)
+        after=bisect_right(ends,maximum,lo=first)
+        if clauses and first<after:
             # Separate each clause so one silent sentence cannot hide in another.
-            end=min(phrase)
+            end=ends[first]
         elif maximum==len(text):end=maximum
+        elif first<after and ends[after-1]-start>=limit//3:
+            end=ends[after-1]
         else:
-            candidates=[i for i in phrase if i-start>=limit//3]
-            if candidates:end=max(candidates)
+            boundary=bisect_right(words,maximum)-1
+            if boundary>=0 and words[boundary]>start:
+                end=words[boundary]
             else:
-                boundaries=[i for i in words if start<i<=maximum]
-                if boundaries:end=max(boundaries)
-                else:
-                    # If inside a very long unbroken word/script, keep marks/joiners with base where possible.
-                    end=maximum
-                    while end>start+1 and end<len(text) and (unicodedata.category(text[end]).startswith('M') or text[end] in '\u200c\u200d' or text[end-1] in '\u200c\u200d'):end-=1
+                # If inside a very long unbroken word/script, keep marks/joiners with base where possible.
+                end=maximum
+                while end>start+1 and end<len(text) and (unicodedata.category(text[end]).startswith('M') or text[end] in '\u200c\u200d' or text[end-1] in '\u200c\u200d'):end-=1
         part=text[start:end].strip()
         if part:yield part
         start=end

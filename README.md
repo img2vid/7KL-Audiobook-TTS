@@ -22,6 +22,8 @@ Choose the **4.3.1 Piper CPU** preview. The older Toucan/CUDA releases are histo
 3. In **Audiobook studio**, select your book and project folder. Use 150-character segments, 1–2 CPU threads, MP3 at 64 kbps, and a drive with enough free space.
 4. Start narration, pause after a segment, and resume later. Use Script editor to correct individual segments and Publishing to export or merge parts.
 
+You can use **Import / prepare only** before installing a voice. The desktop app, script editor and native Piper narration work without the optional eSpeak executable. When you choose **Change voice / regenerate project**, the worker tests the new settings on a passage from your book before discarding existing audio.
+
 For other languages, open **Models & tools**, disable offline mode, refresh the online voice catalog, enter a voice ID and download it. Or select a local .onnx voice with its matching .onnx.json configuration. Voice licenses vary; read the downloaded model card. Piper supports only its available voice models; eSpeak has its own broader voice list. The extended catalog restores all 7,225 original entries and adds Glottolog entries, for a total of 7,988 ISO codes. These are not 7,988 native speech voices.
 
 ## 🌍 Extended language support
